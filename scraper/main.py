@@ -1,1 +1,69 @@
+"""Orchestration : scraper les sources, dédoublonner contre Notion, écrire les
+nouveautés."""
+import argparse
+from notion_sync import Notion
+from normalize import empreinte_artistes, normaliser, similarite
+from sources import collecter_toutes_sources
+from config import SEUIL_SIMILARITE
+def trouver_correspondance(ev: dict, lignes: list[dict]):
+"""Renvoie (ligne, mode) si l'événement existe déjà, sinon (None, None).
+Les lignes Écartées sont incluses volontairement : un événement rejeté
+ne doit pas être recréé par le scraping."""
+ cle_forte = ev.get("url_billetterie") or ev.get("google_event_id")
+ empreinte = empreinte_artistes(ev["artistes_brut"])
+for ligne in lignes:
+if cle_forte and cle_forte in (ligne["url"], ligne["google_event_id"]):
+return ligne, "id"
+for ligne in lignes:
+if ligne["date"] == ev["date"] and ligne["lieu_norm"] == normaliser(ev["lieu"]):
+if similarite(empreinte, ligne["empreinte"]) >= SEUIL_SIMILARITE:
+return ligne, "flou"
+return None, None
+def main():
+ parseur = argparse.ArgumentParser()
+ parseur.add_argument("--envoyer", action="store_true", help="écrire dans Notion
+(sinon, simple rapport)")
+ parseur.add_argument("--dump", action="store_true", help="afficher les lignes
+brutes des pages pour déboguer")
+ args = parseur.parse_args()
+ evenements = collecter_toutes_sources()
+print(f"[collecte] {len(evenements)} événement(s) trouvé(s) dans les sources.")
+if args.dump:
+import sources
+for nom, url in [("Laiterie", "https://www.artefact.org/la-laiterie/")]:
+from bs4 import BeautifulSoup
+from sources import http_get
+ texte = BeautifulSoup(http_get(url), "html.parser").get_text("\n")
+print("---- DEBUT DUMP ----")
+print(texte[:6000])
+print("---- FIN DUMP ----")
+if not args.envoyer:
+for ev in evenements:
+print(f" - {ev['date']} {ev.get('heure') or ''} | {ev['artistes_brut']} | "
+f"{ev['lieu']} | {ev.get('categorie') or '?'} | {ev['genres'][:60]}")
+print("[collecte] mode rapport : rien n'a été écrit dans Notion (relancer avec --
+envoyer).")
+return
+ notion = Notion()
+ lignes = notion.lignes_existantes()
+print(f"[notion] {len(lignes)} ligne(s) existante(s) chargée(s).")
+ creees, mises_a_jour = 0, 0
+for ev in evenements:
+ ligne, mode = trouver_correspondance(ev, lignes)
+if ligne is None:
+ notion.creer(ev)
+ creees += 1
+print(f" [cree] {ev['date']} {ev['artistes_brut']}")
+else:
+# Fusion douce : on ne touche pas aux champs déjà validés, on complète.
+if ligne["validation"] != "Écarté":
+ notion.mettre_a_jour(ligne["page_id"],
+ev, {"Genres détectés", "Catégorie", "Source"})
+ mises_a_jour += 1
+print(f" [doublon {mode}] {ev['artistes_brut']} -> {ligne['titre'] or
+ligne['page_id']}")
+print(f"[collecte] terminé : {creees} créée(s), {mises_a_jour} doublon(s)
+fusionné(s).")
+if __name__ == "__main__":
+ main()
 
