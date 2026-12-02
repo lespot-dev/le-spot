@@ -33,7 +33,7 @@ for item in donnees.get("results", []):
 "titre": titre,
 "date": self._date_debut(props.get("Date")),
 "lieu_norm": normaliser(self._texte(props.get("Lieu / Salle"))),
-"empreinte": empreinte_artistes(titre + " " + self._texte(props.get("Groupes"))),
+"empreinte": empreinte_artistes(titre),
 "google_event_id": self._texte(props.get("google_event_id")),
 "url": (props.get("Lien événement") or {}).get("url") or
 self._texte(props.get("Lien événement")),
