@@ -45,6 +45,7 @@ print("[collecte] mode rapport : rien n'a été écrit dans Notion (relancer ave
 envoyer).")
 return
  notion = Notion()
+ notion.assurer_colonnes()
  lignes = notion.lignes_existantes()
 print(f"[notion] {len(lignes)} ligne(s) existante(s) chargée(s).")
  creees, mises_a_jour = 0, 0
@@ -57,8 +58,7 @@ print(f" [cree] {ev['date']} {ev['artistes_brut']}")
 else:
 # Fusion douce : on ne touche pas aux champs déjà validés, on complète.
 if ligne["validation"] != "Écarté":
- notion.mettre_a_jour(ligne["page_id"],
-ev, {"Genres détectés", "Catégorie", "Source"})
+ notion.mettre_a_jour(ligne["page_id"], ev, {"Catégorie", "Source"})
  mises_a_jour += 1
 print(f" [doublon {mode}] {ev['artistes_brut']} -> {ligne['titre'] or
 ligne['page_id']}")
