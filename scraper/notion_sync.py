@@ -86,8 +86,7 @@ return proprietes
 def _texte(prop) -> str:
 if not prop:
 return ""
-for cle in ("rich_text", "title"):
- morceaux = prop.get(cle, [])
+for cle in ("rich_text", "title"): morceaux = prop.get(cle, [])
 if morceaux:
 return "".join(m.get("plain_text", "") for m in morceaux)
 return ""
