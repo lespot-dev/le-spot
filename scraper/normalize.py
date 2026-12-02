@@ -2,8 +2,7 @@
 import re
 import unicodedata
 from difflib import SequenceMatcher
-SEPARATEURS = re.compile(r"\s*(?:\+|&|/|,|avec|feat\.?|featuring|vs\.?)\s*",
-re.IGNORECASE)
+SEPARATEURS = re.compile(r"\s*(?:\+|&|/|,|avec|feat\.?|featuring|vs\.?)\s*",re.IGNORECASE)
 def sans_accents(texte: str) -> str:
 return "".join(c for c in unicodedata.normalize("NFD", texte) if
 unicodedata.category(c) != "Mn")
@@ -29,8 +28,7 @@ return SequenceMatcher(None, a, b).ratio()
 def detecter_categorie(genres: str) -> str:
 """Score les catégories par nombre de mots-clés trouvés dans les genres."""
  mots = set(normaliser(genres).split())
- mots |= {m for m in mots if m in PSEUDO_MOTS} | {PSEUDO_MOTS[m] for m in mots if
-m in PSEUDO_MOTS}
+ mots |= {m for m in mots if m in PSEUDO_MOTS} | {PSEUDO_MOTS[m] for m in mots if m in PSEUDO_MOTS}
  remplace = {m: PSEUDO_MOTS[m] for m in mots if m in PSEUDO_MOTS}
  mots = (mots - set(remplace)) | set(remplace.values())
  scores = {}
