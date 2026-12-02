@@ -19,7 +19,8 @@ COLORID_VERS_CATEGORIE = {
 # Les catégories sont scorées par nombre de mots-clés trouvés.
 MOTS_CLES_CATEGORIE = {
 "Revolt": ["metal", "metallique", "punk", "hardcore", "stoner", "doom", "grunge", "heavy", "rage"],
-"Neon": ["electro", "techno", "house", "trance", "psytrance", "drum", "dnb", "idm", "club", "cyb"Echo": ["indie", "folk", "acoustic", "singer", "songwriter", "shoegaze", "dream"],
+"Neon": ["electro", "techno", "house", "trance", "psytrance", "drum", "dnb", "idm", "club", "cyb"],
+"Echo": ["indie", "folk", "acoustic", "singer", "songwriter", "shoegaze", "dream"],
 "Glow": ["pop", "chanson"],
 "Flow": ["rap", "hip", "hop", "drill", "trap", "rnb"],
 "Harmony": ["classique", "classical", "jazz", "baroque", "avant-prog"],
