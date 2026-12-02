@@ -1,5 +1,4 @@
-"""Parseurs des sites de salles. Chaque parseur renvoie une liste de dictionnaires
-Evenement."""
+"""Parseurs des sites de salles. Chaque parseur renvoie une liste de dictionnaires Evenement."""
 import re
 from datetime import date
 import requests
@@ -8,8 +7,7 @@ from config import SOURCES
 from normalize import detecter_categorie, empreinte_artistes, noms_artistes
 MOIS_FR = {"janvier": 1, "fevrier": 2, "mars": 3, "avril": 4, "mai": 5, "juin": 6,
 "juillet": 7, "aout": 8, "septembre": 9, "octobre": 10, "novembre": 11, "decembre": 12}
-HEADERS = {"User-Agent": "LeSpot-Aggregateur/1.0 (contact:
-lespot.musique@gmail.com)"}
+HEADERS = {"User-Agent": "LeSpot-Aggregateur/1.0 (contact:lespot.musique@gmail.com)"}
 def http_get(url: str) -> str:
  reponse = requests.get(url, headers=HEADERS, timeout=30)
  reponse.raise_for_status()
@@ -20,7 +18,7 @@ def parser_date_fr(ligne: str):
 if not m:
 return None
 from normalize import sans_accents
- mois = MOIS_FR.get(sans_accents(m.group(2)))
+mois = MOIS_FR.get(sans_accents(m.group(2)))
 if not mois:
 return None
  annee = int(m.group(3)) if m.group(3) else date.today().year
@@ -35,9 +33,7 @@ run trouve 0 événement, lancer avec --dump et ajuster les heuristiques."""
  soup = BeautifulSoup(http_get(SOURCES["Laiterie"]["url"]), "html.parser")
  lignes = [l.strip() for l in soup.get_text("\n").split("\n") if l.strip()]
  evenements, i = [], 0
- est_date =
-re.compile(r"^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b",
-re.IGNORECASE)
+ est_date = re.compile(r"^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b", re.IGNORECASE)
  est_heure = re.compile(r"^\d{1,2}h\d{2}$")
 while i < len(lignes):
 if not est_date.match(lignes[i]):
@@ -55,15 +51,11 @@ while j < len(lignes) and not est_date.match(lignes[j]):
  restants = [l for l in chunk[idx_heure + 1:] if l not in ("Concert",)]
  artistes_brut = ""
  genres = ""
- statut = "BILLETS" if any("BILLET" in l.upper() for l in chunk) else (
-"COMPLET" if any("COMPLET" in l.upper() for l in chunk) else "")
+ statut = "BILLETS" if any("BILLET" in l.upper() for l in chunk) else ("COMPLET" if any("COMPLET" in l.upper() for l in chunk) else "")
 if restants:
  artistes_brut = restants[0]
  apres = restants[1:]
- genres_lignes = [l for l in apres if l.startswith("#") or any(
- mot in l.lower() for mot in ("rock", "pop", "rap", "metal", "jazz", "electro",
-"punk", "folk", "soul", "funk", "techno", "reggae",
-"drill", "trap", "indie", "wave", "core"))]
+ genres_lignes = [l for l in apres if l.startswith("#") or any( mot in l.lower() for mot in ("rock", "pop", "rap", "metal", "jazz", "electro","punk", "folk", "soul", "funk", "techno", "reggae","drill", "trap", "indie", "wave", "core"))]
 if genres_lignes:
  genres = " ".join(genres_lignes).lstrip("#").strip()
 else:
@@ -85,9 +77,7 @@ if date_ev and artistes_brut:
 })
  i = j
 return evenements
-def collecter_toutes_sources() -> list[dict]:
- evenements = []
-if "Laiterie" in SOURCES:
- evenements += scraper_laiterie()
+def collecter_toutes_sources() -> list[dict]: evenements = []
+if "Laiterie" in SOURCES: evenements += scraper_laiterie()
 # Ajouter ici les autres salles au fur et à mesure.
 return evenements
