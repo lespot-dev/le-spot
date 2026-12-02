@@ -1,8 +1,7 @@
 name: Collecte quotidienne
 on:
 schedule:
-- cron: "0 4 * * *" # 5h00 heure de Paris en hiver (UTC+1). En été, passe à 4h UTC
-= 5h aussi.
+- cron: "0 4 * * *" # 5h00 heure de Paris en hiver (UTC+1). En été, passe à 4h UTC= 5h aussi.
 workflow_dispatch: {} # permet un lancement manuel de test
 jobs:
 collecte:
