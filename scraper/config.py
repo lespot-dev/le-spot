@@ -12,7 +12,7 @@ COLORID_VERS_CATEGORIE = {
 "3": "Flow", # violet grape
 "5": "Harmony", # jaune banana
 "6": "Vibes", # orange tangerine
-"8": "Ritual", # graphite (pas de marron chez Google)
+"8": "Ritual", # marron cacao
 }
 # Détection de catégorie à partir des genres affichés sur les sites.
 # Les catégories sont scorées par nombre de mots-clés trouvés.
