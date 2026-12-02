@@ -44,6 +44,27 @@ if not donnees.get("has_more"):
 break
  cursor = donnees.get("next_cursor")
 return lignes
+# ---------- structure ----------
+def assurer_colonnes(self):
+    """Crée les colonnes Validation et Source si elles n'existent pas encore."""
+    reponse = self.session.get(f"{API}/databases/{self.db}")
+    reponse.raise_for_status()
+    existantes = reponse.json().get("properties", {})
+    a_creer = {}
+    if "Validation" not in existantes:
+        a_creer["Validation"] = {"select": {"options": [
+            {"name": "À vérifier"}, {"name": "Vérifié"},
+            {"name": "Publié"}, {"name": "Écarté"},
+        ]}}
+    if "Source" not in existantes:
+        a_creer["Source"] = {"select": {"options": [
+            {"name": "Laiterie"}, {"name": "Molodoï"},
+            {"name": "Grillen"}, {"name": "Noumatrouff"},
+        ]}}
+    if a_creer:
+        rep = self.session.patch(f"{API}/databases/{self.db}", json={"properties": a_creer})
+        rep.raise_for_status()
+        print(f"[notion] colonnes créées : {', '.join(a_creer)}")
 # ---------- écriture ----------
 def creer(self, ev: dict):
  corps = {"parent": {"database_id": self.db}, "properties": self._proprietes(ev)}
@@ -65,7 +86,6 @@ from normalize import noms_artistes
  proprietes = {
 "Artiste / Groupe": {"title": [{"text": {"content": noms[0] if noms else
 ev["artistes_brut"]}}]},
-"Groupes": {"rich_text": [{"text": {"content": ev["artistes_brut"]}}]},
 "Date": {"date": {"start": debut}},
 "Lieu / Salle": {"rich_text": [{"text": {"content": ev.get("lieu", "")}}]},
 "Ville / Pays": {"rich_text": [{"text": {"content": ev.get("ville", "")}}]},
