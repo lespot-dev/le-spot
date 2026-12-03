@@ -64,7 +64,7 @@ def main():
         else:
             # Fusion douce : on ne touche pas aux champs déjà validés, on complète.
             if ligne["validation"] != "Écarté":
-                notion.mettre_a_jour(ligne["page_id"], ev, {"Catégorie", "Source"})
+                notion.mettre_a_jour(ligne["page_id"], ev, {"🟢 Catégorie", "🟢 Source"})
                 mises_a_jour += 1
             print(f" [doublon {mode}] {ev['artistes_brut']} -> {ligne['titre'] or ligne['page_id']}")
 
