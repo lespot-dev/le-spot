@@ -22,6 +22,7 @@ class Notion:
     # ---------- structure ----------
     def assurer_colonnes(self):
         """Crée les colonnes Validation et Source si elles n'existent pas encore."""
+        print(f"[notion] base utilisée : {self.db[:4]}...{self.db[-4:]} (longueur {len(self.db)})")
         reponse = self.session.get(f"{API}/databases/{self.db}")
         reponse.raise_for_status()
         existantes = reponse.json().get("properties", {})
