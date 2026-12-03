@@ -1,4 +1,8 @@
-"""Lecture/écriture de la base Notion Le Spot via l'API officielle."""
+"""Lecture/écriture de la base Notion Le Spot via l'API officielle.
+
+Préfixes de colonnes : 🟢 = géré par les scripts (ne pas modifier dans Notion),
+🔵 = modifiable directement dans Notion.
+"""
 import os
 
 import requests
@@ -6,6 +10,24 @@ import requests
 from config import NOTION_VERSION
 
 API = "https://api.notion.com/v1"
+
+# Renommage automatique des colonnes existantes (une seule fois, idempotent).
+RENOMMAGES = {
+    "Artiste / Groupe": "🟢 Artiste / Groupe",
+    "Catégorie": "🟢 Catégorie",
+    "Date": "🟢 Date",
+    "Type": "🟢 Type",
+    "Lieu / Salle": "🟢 Lieu / Salle",
+    "Ville / Pays": "🟢 Ville / Pays",
+    "Département / Pays": "🟢 Département / Pays",
+    "google_event_id": "🟢 google_event_id",
+    "Source": "🟢 Source",
+    "Lien événement": "🟢 Lien événement",
+    "Commentaires / Notes": "🔵 Commentaires / Notes",
+    "Lien Deezer / Playlist": "🔵 Lien Deezer / Playlist",
+    "Image / visuel": "🔵 Image / visuel",
+    "Validation": "🔵 Validation",
+}
 
 
 class Notion:
@@ -21,26 +43,36 @@ class Notion:
 
     # ---------- structure ----------
     def assurer_colonnes(self):
-        """Crée les colonnes Validation et Source si elles n'existent pas encore."""
+        """Renomme les colonnes existantes et crée les manquantes."""
         print(f"[notion] base utilisée : {self.db[:4]}...{self.db[-4:]} (longueur {len(self.db)})")
         reponse = self.session.get(f"{API}/databases/{self.db}")
         reponse.raise_for_status()
         existantes = reponse.json().get("properties", {})
-        a_creer = {}
-        if "Validation" not in existantes:
-            a_creer["Validation"] = {"select": {"options": [
+        patch = {}
+        for ancien, nouveau in RENOMMAGES.items():
+            if ancien in existantes:
+                patch[ancien] = {"name": nouveau}
+        if "🔵 Validation" not in existantes and "Validation" not in existantes:
+            patch["🔵 Validation"] = {"select": {"options": [
                 {"name": "À vérifier"}, {"name": "Vérifié"},
                 {"name": "Publié"}, {"name": "Écarté"},
             ]}}
-        if "Source" not in existantes:
-            a_creer["Source"] = {"select": {"options": [
+        if "🟢 Source" not in existantes and "Source" not in existantes:
+            patch["🟢 Source"] = {"select": {"options": [
                 {"name": "Laiterie"}, {"name": "Molodoï"},
                 {"name": "Grillen"}, {"name": "Noumatrouff"},
             ]}}
-        if a_creer:
-            rep = self.session.patch(f"{API}/databases/{self.db}", json={"properties": a_creer})
+        if "🟢 Département / Pays" not in existantes and "Département / Pays" not in existantes:
+            patch["🟢 Département / Pays"] = {"rich_text": {}}
+        for g in range(1, 6):
+            if f"🟢 Groupe {g}" not in existantes:
+                patch[f"🟢 Groupe {g}"] = {"rich_text": {}}
+            if f"🔵 Lien Deezer {g}" not in existantes:
+                patch[f"🔵 Lien Deezer {g}"] = {"url": {}}
+        if patch:
+            rep = self.session.patch(f"{API}/databases/{self.db}", json={"properties": patch})
             rep.raise_for_status()
-            print(f"[notion] colonnes créées : {', '.join(a_creer)}")
+            print("[notion] structure mise à jour (renommages + colonnes).")
 
     # ---------- lecture ----------
     def lignes_existantes(self) -> list[dict]:
@@ -57,17 +89,17 @@ class Notion:
             donnees = reponse.json()
             for item in donnees.get("results", []):
                 props = item.get("properties", {})
-                titre = self._texte(props.get("Artiste / Groupe"))
+                titre = self._texte(props.get("🟢 Artiste / Groupe"))
                 lignes.append({
                     "page_id": item["id"],
                     "titre": titre,
-                    "date": self._date_debut(props.get("Date")),
-                    "lieu_norm": normaliser(self._texte(props.get("Lieu / Salle"))),
+                    "date": self._date_debut(props.get("🟢 Date")),
+                    "lieu_norm": normaliser(self._texte(props.get("🟢 Lieu / Salle"))),
                     "empreinte": empreinte_artistes(titre),
-                    "google_event_id": self._texte(props.get("google_event_id")),
-                    "url": (props.get("Lien événement") or {}).get("url") or self._texte(props.get("Lien événement")),
-                    "validation": self._select(props.get("Validation")),
-                    "source": self._select(props.get("Source")),
+                    "google_event_id": self._texte(props.get("🟢 google_event_id")),
+                    "url": (props.get("🟢 Lien événement") or {}).get("url") or self._texte(props.get("🟢 Lien événement")),
+                    "validation": self._select(props.get("🔵 Validation")),
+                    "source": self._select(props.get("🟢 Source")),
                 })
             if not donnees.get("has_more"):
                 break
@@ -96,20 +128,20 @@ class Notion:
         noms = noms_artistes(ev["artistes_brut"])
         debut = ev["date"] + (f"T{ev['heure']}:00+01:00" if ev.get("heure") else "")
         proprietes = {
-            "Artiste / Groupe": {"title": [{"text": {"content": noms[0] if noms else ev["artistes_brut"]}}]},
-            "Date": {"date": {"start": debut}},
-            "Lieu / Salle": {"rich_text": [{"text": {"content": ev.get("lieu", "")}}]},
-            "Ville / Pays": {"rich_text": [{"text": {"content": ev.get("ville", "")}}]},
-            "Type": {"select": {"name": ev.get("type", "Concert")}},
-            "Validation": {"select": {"name": ev.get("validation", "À vérifier")}},
-            "Source": {"select": {"name": ev.get("source", "Laiterie")}},
+            "🟢 Artiste / Groupe": {"title": [{"text": {"content": noms[0] if noms else ev["artistes_brut"]}}]},
+            "🟢 Date": {"date": {"start": debut}},
+            "🟢 Lieu / Salle": {"rich_text": [{"text": {"content": ev.get("lieu", "")}}]},
+            "🟢 Ville / Pays": {"rich_text": [{"text": {"content": ev.get("ville", "")}}]},
+            "🟢 Type": {"select": {"name": ev.get("type", "Concert")}},
+            "🔵 Validation": {"select": {"name": ev.get("validation", "À vérifier")}},
+            "🟢 Source": {"select": {"name": ev.get("source", "Laiterie")}},
         }
         if ev.get("categorie"):
-            proprietes["Catégorie"] = {"select": {"name": ev["categorie"]}}
+            proprietes["🟢 Catégorie"] = {"select": {"name": ev["categorie"]}}
         if ev.get("google_event_id"):
-            proprietes["google_event_id"] = {"rich_text": [{"text": {"content": ev["google_event_id"]}}]}
+            proprietes["🟢 google_event_id"] = {"rich_text": [{"text": {"content": ev["google_event_id"]}}]}
         if ev.get("url_billetterie"):
-            proprietes["Lien événement"] = {"url": ev["url_billetterie"]}
+            proprietes["🟢 Lien événement"] = {"url": ev["url_billetterie"]}
         return proprietes
 
     @staticmethod
