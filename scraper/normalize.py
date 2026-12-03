@@ -7,9 +7,18 @@ from config import MOTS_CLES_CATEGORIE, PSEUDO_MOTS
 
 SEPARATEURS = re.compile(r"\s*(?:\+|&|/|,|avec|feat\.?|featuring|vs\.?)\s*", re.IGNORECASE)
 
+# Mentions qui ne sont pas des artistes : à exclure des groupes.
+GROUPES_EXCLUS = re.compile(r"^(guests?|guest list|a venir|1ere partie|autres?|invite[s]?|annule)$", re.IGNORECASE)
+
 
 def sans_accents(texte: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", texte) if unicodedata.category(c) != "Mn")
+
+
+def groupe_valide(nom: str) -> bool:
+    """Filtre les mentions non-artistes : '1ère partie', 'Guest', 'à venir'..."""
+    n = sans_accents(nom or "").lower().strip()
+    return len(n) > 1 and not GROUPES_EXCLUS.match(n)
 
 
 def normaliser(texte: str) -> str:
