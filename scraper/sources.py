@@ -3,10 +3,10 @@ import re
 from datetime import date
 
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 
 from config import SOURCES
-from normalize import detecter_categorie, sans_accents
+from normalize import detecter_categorie, groupe_valide, sans_accents
 
 MOIS_FR = {
     "janvier": 1, "fevrier": 2, "mars": 3, "avril": 4, "mai": 5, "juin": 6,
@@ -38,75 +38,108 @@ def parser_date_fr(ligne: str):
 
 
 def scraper_laiterie() -> list[dict]:
-    """Parse la page d'accueil de la Laiterie (liste des concerts à venir).
+    """Parse la programmation de la Laiterie.
 
-    NOTE : parseur heuristique basé sur l'ordre du texte de la page. Si le premier
-    run trouve 0 événement, lancer avec --dump et ajuster les heuristiques.
+    Structure d'une fiche : <h4>titre</h4>, <h5>+ première(s) partie(s)</h5>,
+    ligne '#genres', répétitions de la date et 'Laiterie, Grande Salle'.
+    Pagination en /page/N/. Images : meilleure approximation (img précédant le titre).
     """
-    soup = BeautifulSoup(http_get(SOURCES["Laiterie"]["url"]), "html.parser")
-    lignes = [l.strip() for l in soup.get_text("\n").split("\n") if l.strip()]
-    evenements, i = [], 0
-    est_date = re.compile(r"^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b", re.IGNORECASE)
-    est_heure = re.compile(r"^\d{1,2}h\d{2}$")
+    evenements = []
+    vus = set()
+    page = 1
+    while page <= 20:  # garde-fou anti-boucle infinie
+        url = SOURCES["Laiterie"]["url"]
+        if page > 1:
+            url = url.rstrip("/") + f"/page/{page}/"
+        soup = BeautifulSoup(http_get(url), "html.parser")
+        titres = soup.find_all("h4")
+        if not titres:
+            break
+        nouveaux = 0
+        for idx, t_el in enumerate(titres):
+            titre = t_el.get_text(" ", strip=True)
+            if not titre:
+                continue
+            suivant = titres[idx + 1] if idx + 1 < len(titres) else None
 
-    while i < len(lignes):
-        if not est_date.match(lignes[i]):
-            i += 1
-            continue
+            date_heure_brut = ""
+            support_brut = ""
+            genres = ""
+            statut = ""
+            node = t_el.next_element
+            while node is not None and node is not suivant:
+                nom = getattr(node, "name", None)
+                if nom == "h5" and not support_brut:
+                    support_brut = node.get_text(" ", strip=True)
+                elif nom is None and isinstance(node, NavigableString):
+                    texte = str(node).strip()
+                    if texte:
+                        if not date_heure_brut and re.match(
+                                r"^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b",
+                                texte, re.IGNORECASE):
+                            date_heure_brut = texte
+                        elif texte.upper() == "COMPLET":
+                            statut = "COMPLET"
+                        elif texte.startswith("#") and not genres:
+                            genres = texte.lstrip("#").strip()
+                        elif "laiterie" in texte.lower():
+                            break  # 'Laiterie, Grande Salle' = fin de la fiche
+                node = node.next_element
 
-        # Chunk = tout ce qui sépare deux dates.
-        j = i + 1
-        while j < len(lignes) and not est_date.match(lignes[j]):
-            j += 1
-        chunk = lignes[i:j]
+            m = re.search(r"(\d{1,2})\s+([a-zéûôà]+)\s+(\d{4})\s+(\d{1,2}h\d{2})",
+                          date_heure_brut, re.IGNORECASE)
+            if not m:
+                continue
+            mois = MOIS_FR.get(sans_accents(m.group(2)))
+            if not mois:
+                continue
+            try:
+                date_ev = date(int(m.group(3)), mois, int(m.group(1)))
+            except ValueError:
+                continue
+            heure = m.group(4)
 
-        date_ev = parser_date_fr(chunk[0])
-        heure = next((l for l in chunk if est_heure.match(l)), None)
+            # Artistes : tête d'affiche + premières parties, sans mentions vides.
+            artistes = [g.strip() for g in re.split(r"\s+\+\s+", titre) if g.strip()]
+            if support_brut:
+                support = re.sub(r"^\+\s*", "", support_brut)
+                artistes += [g.strip() for g in re.split(r"\s+\+\s+", support) if g.strip()]
+            artistes = [a for a in artistes if groupe_valide(a)]
+            if not artistes:
+                continue
+            artistes_brut = " + ".join(artistes)
 
-        # L'artiste suit l'heure ; les premières parties suivent, puis les genres.
-        idx_heure = chunk.index(heure) if heure else 0
-        restants = [l for l in chunk[idx_heure + 1:] if l not in ("Concert",)]
+            cle = (date_ev.isoformat(), artistes_brut.lower())
+            if cle in vus:
+                continue
+            vus.add(cle)
 
-        artistes_brut = ""
-        genres = ""
-        statut = "BILLETS" if any("BILLET" in l.upper() for l in chunk) else (
-            "COMPLET" if any("COMPLET" in l.upper() for l in chunk) else ""
-        )
+            # Image : dernière image vue avant le titre (approximation ; colonne 🔵).
+            image = ""
+            img_el = t_el.find_previous("img")
+            if img_el is not None:
+                image = img_el.get("src") or img_el.get("data-src") or ""
 
-        if restants:
-            artistes_brut = restants[0]
-            apres = restants[1:]
-            genres_lignes = [
-                l for l in apres
-                if l.startswith("#") or any(mot in l.lower() for mot in (
-                    "rock", "pop", "rap", "metal", "jazz", "electro", "punk",
-                    "folk", "soul", "funk", "techno", "reggae", "drill", "trap",
-                    "indie", "wave", "core",
-                ))
-            ]
-            if genres_lignes:
-                genres = " ".join(genres_lignes).lstrip("#").strip()
-            else:
-                genres = apres[0] if apres and "#" in chunk[chunk.index(restants[0])] else ""
-
-        if date_ev and artistes_brut:
             evenements.append({
                 "artistes_brut": artistes_brut,
                 "date": date_ev.isoformat(),
                 "heure": heure,
                 "lieu": SOURCES["Laiterie"]["lieu"],
                 "ville": SOURCES["Laiterie"]["ville"],
+                "departement": SOURCES["Laiterie"].get("dept", ""),
                 "categorie": detecter_categorie(genres),
                 "type": "Festival" if "festival" in artistes_brut.lower() else "Concert",
                 "source": "Laiterie",
                 "url_billetterie": "",
+                "image": image,
                 "genres": genres,
                 "statut_billetterie": statut,
                 "google_event_id": "",
             })
-
-        i = j
-
+            nouveaux += 1
+        if nouveaux == 0:
+            break
+        page += 1
     return evenements
 
 
