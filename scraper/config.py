@@ -33,11 +33,17 @@ MOTS_CLES_CATEGORIE = {
 # Mots qui comptent pour plusieurs catégories : "hip hop" -> Flow, "rock" seul -> Echo.
 PSEUDO_MOTS = {"hip": "Flow", "hop": "Flow", "rnb": "Flow", "rock": "Echo", "groove": "Vibes", "dark": "Ritual", "world": "Vibes"}
 
-# Sources de scraping. Le lieu/ville sont fixes par source : plus fiables que le parsing.
+# Sources de scraping : lieu/ville/département fixés par source (mêmes libellés
+# canoniques que Google Agenda), plus fiables que le parsing.
 SOURCES = {
-    "Laiterie": {"url": "https://www.artefact.org/la-laiterie/programmation/", "lieu": "La Laiterie", "ville": "Strasbourg, France"},
+    "Laiterie": {
+        "url": "https://www.artefact.org/la-laiterie/programmation/",
+        "lieu": "La Laiterie Strasbourg",
+        "ville": "Strasbourg, France",
+        "dept": "67 – Bas-Rhin",
+    },
     # Prochaines à ajouter une fois la Laiterie validée :
-    # "Molodoi": {"url": "https://molodoi.net/...", "lieu": "Le Molodoï", "ville": "Strasbourg, France"},
-    # "Grillen": {"url": "https://legrillen.com/...", "lieu": "Le Grillen", "ville": "Colmar, France"},
-    # "Noumatrouff": {"url": "https://noumatrouff.fr/...", "lieu": "Le Noumatrouff", "ville": "Mulhouse, France"},
+    # "Molodoi": {"url": "https://molodoi.net/...", "lieu": "Le Molodoï", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin"},
+    # "Grillen": {"url": "https://legrillen.com/...", "lieu": "Le Grillen", "ville": "Colmar, France", "dept": "68 – Haut-Rhin"},
+    # "Noumatrouff": {"url": "https://noumatrouff.fr/...", "lieu": "Le Noumatrouff", "ville": "Mulhouse, France", "dept": "68 – Haut-Rhin"},
 }
