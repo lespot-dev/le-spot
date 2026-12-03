@@ -4,12 +4,16 @@ Préfixes de colonnes : 🟢 = géré par les scripts (ne pas modifier dans Noti
 🔵 = modifiable directement dans Notion.
 """
 import os
+import re
+import time
+from urllib.parse import quote
 
 import requests
 
 from config import NOTION_VERSION
 
 API = "https://api.notion.com/v1"
+API_DEEZER = "https://api.deezer.com"
 
 # Renommage automatique des colonnes existantes (une seule fois, idempotent).
 RENOMMAGES = {
@@ -28,6 +32,26 @@ RENOMMAGES = {
     "Image / visuel": "🔵 Image / visuel",
     "Validation": "🔵 Validation",
 }
+
+_dernier_appel_deezer = 0.0
+
+
+def lien_deezer(type_recherche: str, requete: str) -> tuple[str, bool]:
+    """(url, trouve) via l'API publique Deezer, avec limiteur d'appels."""
+    global _dernier_appel_deezer
+    attente = 0.25 - (time.time() - _dernier_appel_deezer)
+    if attente > 0:
+        time.sleep(attente)
+    _dernier_appel_deezer = time.time()
+    try:
+        reponse = requests.get(f"{API_DEEZER}/search/{type_recherche}",
+                               params={"limit": 1, "q": requete}, timeout=10)
+        donnees = reponse.json().get("data") or []
+        if donnees:
+            return donnees[0].get("link") or "", True
+    except (requests.RequestException, ValueError):
+        pass
+    return "https://www.deezer.com/search/" + quote(requete), False
 
 
 class Notion:
@@ -77,7 +101,7 @@ class Notion:
     # ---------- lecture ----------
     def lignes_existantes(self) -> list[dict]:
         """Toutes les lignes de la base, avec les champs utiles au dédoublonnage."""
-        from normalize import empreinte_artistes, normaliser
+        from normalize import empreinte_artistes, noms_artistes, normaliser
 
         lignes, cursor = [], None
         while True:
@@ -90,9 +114,11 @@ class Notion:
             for item in donnees.get("results", []):
                 props = item.get("properties", {})
                 titre = self._texte(props.get("🟢 Artiste / Groupe"))
+                noms = noms_artistes(titre)
                 lignes.append({
                     "page_id": item["id"],
                     "titre": titre,
+                    "premier": normaliser(noms[0]) if noms else "",
                     "date": self._date_debut(props.get("🟢 Date")),
                     "lieu_norm": normaliser(self._texte(props.get("🟢 Lieu / Salle"))),
                     "empreinte": empreinte_artistes(titre),
@@ -123,25 +149,44 @@ class Notion:
 
     # ---------- helpers ----------
     def _proprietes(self, ev: dict) -> dict:
-        from normalize import noms_artistes
+        from normalize import groupe_valide
 
-        noms = noms_artistes(ev["artistes_brut"])
         debut = ev["date"] + (f"T{ev['heure']}:00+01:00" if ev.get("heure") else "")
+        artistes = [g.strip() for g in re.split(r"\s+\+\s+", ev["artistes_brut"]) if g.strip()]
+        groupes = [g for g in artistes if groupe_valide(g)][:5]
         proprietes = {
-            "🟢 Artiste / Groupe": {"title": [{"text": {"content": noms[0] if noms else ev["artistes_brut"]}}]},
+            "🟢 Artiste / Groupe": {"title": [{"text": {"content": ev["artistes_brut"]}}]},
             "🟢 Date": {"date": {"start": debut}},
             "🟢 Lieu / Salle": {"rich_text": [{"text": {"content": ev.get("lieu", "")}}]},
             "🟢 Ville / Pays": {"rich_text": [{"text": {"content": ev.get("ville", "")}}]},
             "🟢 Type": {"select": {"name": ev.get("type", "Concert")}},
             "🔵 Validation": {"select": {"name": ev.get("validation", "À vérifier")}},
-            "🟢 Source": {"select": {"name": ev.get("source", "Laiterie")}},
+            "🟢 Source": {"select": {"name": ev.get("source", "")}},
         }
+        if ev.get("departement"):
+            proprietes["🟢 Département / Pays"] = {"rich_text": [{"text": {"content": ev["departement"]}}]}
+        for i, g in enumerate(groupes, start=1):
+            proprietes[f"🟢 Groupe {i}"] = {"rich_text": [{"text": {"content": g}}]}
+        if ev.get("image"):
+            proprietes["🔵 Image / visuel"] = {"url": ev["image"]}
         if ev.get("categorie"):
             proprietes["🟢 Catégorie"] = {"select": {"name": ev["categorie"]}}
         if ev.get("google_event_id"):
             proprietes["🟢 google_event_id"] = {"rich_text": [{"text": {"content": ev["google_event_id"]}}]}
         if ev.get("url_billetterie"):
             proprietes["🟢 Lien événement"] = {"url": ev["url_billetterie"]}
+        # Liens Deezer : playlist (festival + année) ou page artiste par groupe.
+        if ev.get("type") == "Festival":
+            url, trouve = lien_deezer("playlist", f"{ev['artistes_brut']} {debut[:4]}")
+            proprietes["🔵 Lien Deezer / Playlist"] = {"url": url}
+            if not trouve:
+                proprietes["🔵 Commentaires / Notes"] = {"rich_text": [
+                    {"text": {"content": "Playlist Deezer à compléter : rien trouvé automatiquement."}}]}
+        else:
+            for i, g in enumerate(groupes, start=1):
+                url, trouve = lien_deezer("artist", g)
+                if trouve:
+                    proprietes[f"🔵 Lien Deezer {i}"] = {"url": url}
         return proprietes
 
     @staticmethod
