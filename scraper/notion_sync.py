@@ -156,7 +156,12 @@ class Notion:
 
     @staticmethod
     def _select(prop) -> str:
-        return (prop or {}).get("select", {}).get("name", "") if prop else ""
+        if not prop:
+            return ""
+        select = prop.get("select")
+        if not select:
+            return ""
+        return select.get("name", "")
 
     @staticmethod
     def _date_debut(prop) -> str:
