@@ -2,9 +2,14 @@
 import argparse
 
 from notion_sync import Notion
-from normalize import empreinte_artistes, normaliser, similarite
+from normalize import empreinte_artistes, noms_artistes, normaliser, similarite
 from sources import collecter_toutes_sources
 from config import SEUIL_SIMILARITE
+
+
+def premier_artiste(ev: dict) -> str:
+    noms = noms_artistes(ev["artistes_brut"])
+    return normaliser(noms[0]) if noms else ""
 
 
 def trouver_correspondance(ev: dict, lignes: list[dict]):
@@ -15,12 +20,16 @@ def trouver_correspondance(ev: dict, lignes: list[dict]):
     """
     cle_forte = ev.get("url_billetterie") or ev.get("google_event_id")
     empreinte = empreinte_artistes(ev["artistes_brut"])
+    premier = premier_artiste(ev)
     for ligne in lignes:
         if cle_forte and cle_forte in (ligne["url"], ligne["google_event_id"]):
             return ligne, "id"
     for ligne in lignes:
         if ligne["date"] == ev["date"] and ligne["lieu_norm"] == normaliser(ev["lieu"]):
-            if similarite(empreinte, ligne["empreinte"]) >= SEUIL_SIMILARITE:
+            # Même tête d'affiche (ex : 'Feldup' vs 'Feldup & The Showerheads')
+            # OU empreinte suffisamment proche.
+            if (similarite(empreinte, ligne["empreinte"]) >= SEUIL_SIMILARITE
+                    or (premier and premier == ligne.get("premier"))):
                 return ligne, "flou"
     return None, None
 
