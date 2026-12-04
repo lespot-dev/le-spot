@@ -1,5 +1,6 @@
 """Orchestration : scraper les sources, dédoublonner contre Notion, écrire les nouveautés."""
 import argparse
+from datetime import date
 
 from notion_sync import Notion
 from normalize import empreinte_artistes, noms_artistes, normaliser, similarite
@@ -73,9 +74,26 @@ def main():
         else:
             # Fusion douce : on ne touche pas aux champs déjà validés, on complète.
             if ligne["validation"] != "Écarté":
-                notion.mettre_a_jour(ligne["page_id"], ev, {"🟢 Catégorie", "🟢 Source"})
+                notion.mettre_a_jour(ligne["page_id"], ev,
+                                     {"🟢 Catégorie", "🟢 Source", "🟢 Statut", "🟢 Lien source"})
                 mises_a_jour += 1
             print(f" [doublon {mode}] {ev['artistes_brut']} -> {ligne['titre'] or ligne['page_id']}")
+
+    # Lignes Laiterie encore à venir mais devenues introuvables sur le site
+    # (annulées, reportées...) : on signale, sans rien décider à ta place.
+    cles_collectees = {(ev["date"], premier_artiste(ev)) for ev in evenements}
+    a_signaler = [l for l in lignes
+                  if l["source"] == "Laiterie" and not l["google_event_id"]
+                  and l["date"] >= date.today().isoformat()
+                  and l["validation"] != "Écarté"
+                  and (l["date"], l["premier"]) not in cles_collectees]
+    if len(a_signaler) > 10:
+        print(f"[collecte] {len(a_signaler)} ligne(s) introuvable(s) : trop pour de simples "
+              "annulations, le site a probablement changé. Rien n'a été signalé.")
+    else:
+        for ligne in a_signaler:
+            notion.signaler_disparition(ligne["page_id"])
+            print(f" [disparu] {ligne['date']} {ligne['titre']} -> Statut 'Vérifier annulation'")
 
     print(f"[collecte] terminé : {creees} créée(s), {mises_a_jour} doublon(s) fusionné(s).")
 
