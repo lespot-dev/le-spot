@@ -8,7 +8,9 @@ from config import MOTS_CLES_CATEGORIE, PSEUDO_MOTS
 SEPARATEURS = re.compile(r"\s*(?:\+|&|/|,|avec|feat\.?|featuring|vs\.?)\s*", re.IGNORECASE)
 
 # Mentions qui ne sont pas des artistes : à exclure des groupes.
-GROUPES_EXCLUS = re.compile(r"^(guests?|guest list|a venir|1ere partie|autres?|invite[s]?|annule)$", re.IGNORECASE)
+# ('premiere partie' : les titres du Noumatrouff finissent par '+ PREMIÈRE PARTIE'.)
+GROUPES_EXCLUS = re.compile(r"^(guests?|guest list|a venir|1ere partie|premiere partie"
+                            r"|autres?|invite[s]?|annule)$", re.IGNORECASE)
 
 
 def sans_accents(texte: str) -> str:
