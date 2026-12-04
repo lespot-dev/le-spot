@@ -74,8 +74,12 @@ def main():
         else:
             # Fusion douce : on ne touche pas aux champs déjà validés, on complète.
             if ligne["validation"] != "Écarté":
-                notion.mettre_a_jour(ligne["page_id"], ev,
-                                     {"🟢 Catégorie", "🟢 Source", "🟢 Statut", "🟢 Lien source"})
+                champs = {"🟢 Catégorie", "🟢 Source", "🟢 Statut", "🟢 Lien source"}
+                if not ligne.get("image"):
+                    # Complète l'affiche uniquement si la ligne n'en a pas encore
+                    # (jamais d'écrasement d'un visuel choisi à la main).
+                    champs.add("🔵 Image / visuel")
+                notion.mettre_a_jour(ligne["page_id"], ev, champs)
                 mises_a_jour += 1
             print(f" [doublon {mode}] {ev['artistes_brut']} -> {ligne['titre'] or ligne['page_id']}")
 
