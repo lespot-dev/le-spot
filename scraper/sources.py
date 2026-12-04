@@ -3,7 +3,8 @@ import re
 from datetime import date
 
 import requests
-from bs4 import BeautifulSoup, NavigableString
+from bs4 import BeautifulSoup
+from urllib.parse import urljoin
 
 from config import SOURCES
 from normalize import detecter_categorie, groupe_valide, sans_accents
@@ -37,12 +38,28 @@ def parser_date_fr(ligne: str):
         return None
 
 
+def _choisir_image(carte, url_page: str) -> str:
+    """Première image utile de la carte (l'affiche), en évitant les icônes du thème."""
+    for img in carte.find_all("img"):
+        src = img.get("src") or img.get("data-src") or ""
+        if not src or src.startswith("data:") or "/themes/" in src:
+            continue
+        src = urljoin(url_page, src.strip())
+        # Retire le suffixe de recadrage WordPress : '-700x329.jpg' -> '.jpg'
+        return re.sub(r"-\d{2,4}x\d{2,4}(\.[a-z0-9]+)$", r"\1", src, flags=re.IGNORECASE)
+    return ""
+
+
 def scraper_laiterie() -> list[dict]:
     """Parse la programmation de la Laiterie.
 
-    Structure d'une fiche : <h4>titre</h4>, <h5>+ première(s) partie(s)</h5>,
-    ligne '#genres', répétitions de la date et 'Laiterie, Grande Salle'.
-    Pagination en /page/N/. Images : meilleure approximation (img précédant le titre).
+    Chaque concert est un bloc <a href=".../la-laiterie/evenements/..."> qui contient
+    TOUTE la fiche : l'affiche, la ligne date+heure ('Jeudi 21 janvier 2027 19h00'),
+    le <h4>titre</h4>, le <h5>+ première(s) partie(s)</h5>, la ligne '#genres' et
+    'Laiterie, Grande Salle'. On parse donc à l'intérieur de chaque lien : dans le
+    HTML la date précède le titre, l'ancienne version qui cherchait la date APRÈS
+    le <h4> tombait sur la ligne courte répétée ('Jeudi 21 janvier'), d'où les
+    horaires manquants. Pagination en /page/N/.
     """
     evenements = []
     vus = set()
@@ -52,41 +69,26 @@ def scraper_laiterie() -> list[dict]:
         if page > 1:
             url = url.rstrip("/") + f"/page/{page}/"
         soup = BeautifulSoup(http_get(url), "html.parser")
-        titres = soup.find_all("h4")
-        if not titres:
+        cartes = [a for a in soup.find_all("a", href=re.compile(r"/la-laiterie/evenements/"))
+                  if a.find("h4")]
+        if not cartes:
             break
         nouveaux = 0
-        for idx, t_el in enumerate(titres):
-            titre = t_el.get_text(" ", strip=True)
+        for carte in cartes:
+            titre = carte.find("h4").get_text(" ", strip=True)
             if not titre:
                 continue
-            suivant = titres[idx + 1] if idx + 1 < len(titres) else None
+            lignes = [l.strip() for l in carte.get_text("\n").split("\n") if l.strip()]
 
+            # 1) La ligne date+heure COMPLÈTE de la carte (avec année et heure).
             date_heure_brut = ""
-            support_brut = ""
-            genres = ""
-            statut = ""
-            node = t_el.next_element
-            while node is not None and node is not suivant:
-                nom = getattr(node, "name", None)
-                if nom == "h5" and not support_brut:
-                    support_brut = node.get_text(" ", strip=True)
-                elif nom is None and isinstance(node, NavigableString):
-                    texte = str(node).strip()
-                    if texte:
-                        if not date_heure_brut and re.match(
-                                r"^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b",
-                                texte, re.IGNORECASE):
-                            date_heure_brut = texte
-                        elif texte.upper() == "COMPLET":
-                            statut = "COMPLET"
-                        elif texte.startswith("#") and not genres:
-                            genres = texte.lstrip("#").strip()
-                        elif "laiterie" in texte.lower():
-                            break  # 'Laiterie, Grande Salle' = fin de la fiche
-                node = node.next_element
-
-            m = re.search(r"(\d{1,2})\s+([a-zéûôà]+)\s+(\d{4})\s+(\d{1,2}h\d{2})",
+            for ligne in lignes:
+                if re.match(r"^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b",
+                            ligne, re.IGNORECASE) \
+                        and re.search(r"\d{4}\s+\d{1,2}h\d{2}", ligne, re.IGNORECASE):
+                    date_heure_brut = ligne
+                    break
+            m = re.search(r"(\d{1,2})\s+([a-zéûôà]+)\s+(\d{4})\s+(\d{1,2})h(\d{2})",
                           date_heure_brut, re.IGNORECASE)
             if not m:
                 continue
@@ -97,9 +99,20 @@ def scraper_laiterie() -> list[dict]:
                 date_ev = date(int(m.group(3)), mois, int(m.group(1)))
             except ValueError:
                 continue
-            heure = m.group(4)
+            heure = f"{int(m.group(4)):02d}:{m.group(5)}"  # '19h00' -> '19:00'
 
-            # Artistes : tête d'affiche + premières parties, sans mentions vides.
+            # 2) Premières parties, genres, statut.
+            support_el = carte.find("h5")
+            support_brut = support_el.get_text(" ", strip=True) if support_el else ""
+            genres = ""
+            statut = ""
+            for ligne in lignes:
+                if ligne.startswith("#") and not genres:
+                    genres = ligne.lstrip("#").strip()
+                elif ligne.upper() == "COMPLET":
+                    statut = "COMPLET"
+
+            # 3) Artistes : tête d'affiche + premières parties, sans mentions vides.
             artistes = [g.strip() for g in re.split(r"\s+\+\s+", titre) if g.strip()]
             if support_brut:
                 support = re.sub(r"^\+\s*", "", support_brut)
@@ -114,19 +127,6 @@ def scraper_laiterie() -> list[dict]:
                 continue
             vus.add(cle)
 
-            # Image : première image exploitable avant le titre (approximation ; colonne 🔵).
-            image = ""
-            img_el = t_el.find_previous("img")
-            while img_el is not None:
-                src = img_el.get("data-src") or img_el.get("src") or ""
-                if not src and img_el.get("srcset"):
-                    src = img_el["srcset"].split(",")[0].split(" ")[0].strip()
-                if (src.startswith("http") and "logo" not in src.lower()
-                        and not src.startswith("data:")):
-                    image = src
-                    break
-                img_el = img_el.find_previous("img")
-
             evenements.append({
                 "artistes_brut": artistes_brut,
                 "date": date_ev.isoformat(),
@@ -137,8 +137,8 @@ def scraper_laiterie() -> list[dict]:
                 "categorie": detecter_categorie(genres),
                 "type": "Festival" if "festival" in artistes_brut.lower() else "Concert",
                 "source": "Laiterie",
-                "url_billetterie": "",
-                "image": image,
+                "url_billetterie": urljoin(url, carte.get("href", "")),
+                "image": _choisir_image(carte, url),
                 "genres": genres,
                 "statut_billetterie": statut,
                 "google_event_id": "",
@@ -147,6 +147,10 @@ def scraper_laiterie() -> list[dict]:
         if nouveaux == 0:
             break
         page += 1
+    if not evenements:
+        raise RuntimeError(
+            "Laiterie : 0 événement parsé. La structure du site a probablement changé : "
+            "lancer 'python scraper/main.py --dump' pour voir le texte brut de la page.")
     return evenements
 
 
