@@ -36,15 +36,111 @@ PSEUDO_MOTS = {"hip": "Flow", "hop": "Flow", "rnb": "Flow", "rock": "Echo", "gro
 
 # Sources de scraping : lieu/ville/département fixés par source (mêmes libellés
 # canoniques que Google Agenda), plus fiables que le parsing.
+# "parseur" choisit la fonction de scraping (sources.py) ;
+# "types" filtre les familles d'événements (Zénith...) ;
+# "categories" filtre les catégories affichées par le site (Molodoï...).
 SOURCES = {
     "Laiterie": {
+        "nom": "Laiterie", "parseur": "laiterie",
         "url": "https://www.artefact.org/la-laiterie/programmation/",
-        "lieu": "La Laiterie Strasbourg",
-        "ville": "Strasbourg, France",
-        "dept": "67 – Bas-Rhin",
+        "lieu": "La Laiterie Strasbourg", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
     },
-    # Prochaines à ajouter une fois la Laiterie validée :
-    # "Molodoi": {"url": "https://molodoi.net/...", "lieu": "Le Molodoï", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin"},
-    # "Grillen": {"url": "https://legrillen.com/...", "lieu": "Le Grillen", "ville": "Colmar, France", "dept": "68 – Haut-Rhin"},
-    # "Noumatrouff": {"url": "https://noumatrouff.fr/...", "lieu": "Le Noumatrouff", "ville": "Mulhouse, France", "dept": "68 – Haut-Rhin"},
+    "Grillen": {
+        "nom": "Grillen", "parseur": "grillen",
+        "url": "https://grillen.colmar.fr/agenda",
+        "lieu": "Le Grillen", "ville": "Colmar, France", "dept": "68 – Haut-Rhin",
+    },
+    "Headbang": {
+        "nom": "Headbang", "parseur": "headbang",
+        "url": "https://www.headbang.eu/events/",
+        "lieu": "", "ville": "", "dept": "",  # salle variable : lue sur chaque carte
+    },
+    "Maison Bleue": {
+        "nom": "Maison Bleue", "parseur": "maison_bleue",
+        "url": "https://www.lamaisonbleue-stbg.com/agenda/",
+        "lieu": "La Maison Bleue", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+        # genres à ignorer (pas des concerts) :
+        "genres_exclus": ["Karaoké", "Spectacle", "Cabaret"],
+    },
+    "Halle Verrière": {
+        "nom": "Halle Verrière", "parseur": "halle_verriere",
+        "url": "https://halle-verriere.fr/programmation/?type=musique+musique-art",
+        "lieu": "La Halle Verrière", "ville": "Stiring-Wendel, France", "dept": "57 – Moselle",
+    },
+    "Eden Sausheim": {
+        "nom": "Eden Sausheim", "parseur": "eden",
+        "url": "https://www.eden-sausheim.com/",
+        "lieu": "Espace Dolfus & Noack", "ville": "Sausheim, France", "dept": "68 – Haut-Rhin",
+    },
+    "Tanzmatten": {
+        "nom": "Tanzmatten", "parseur": "tanzmatten",
+        "url": "https://www.tanzmatten.fr/saison-culturelle/la-programmation",
+        "lieu": "Les Tanzmatten", "ville": "Sélestat, France", "dept": "67 – Bas-Rhin",
+    },
+    "Molodoï": {
+        "nom": "Molodoï", "parseur": "molodoi",
+        "url": "https://www.molodoi.net/events/programmation.html",
+        "lieu": "Le Molodoï", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+        # catégories affichées par le site à retenir :
+        "categories": ["Concert", "Concerts", "Festival", "DJ", "Sound System"],
+    },
+    "Espace Django": {
+        "nom": "Espace Django", "parseur": "django",
+        "url": "https://www.espacedjango.eu/programmation/",
+        "lieu": "Espace Django", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
+    "Zénith Strasbourg": {
+        "nom": "Zénith Strasbourg", "parseur": "zenith",
+        "url": "https://www.zenith-strasbourg.fr/evenements/",
+        "lieu": "Zénith de Strasbourg Europe", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+        "types": ["Concert", "Concert - Rap / Urbain"],
+    },
+    "Zénith Nancy": {
+        "nom": "Zénith Nancy", "parseur": "zenith",
+        "url": "https://www.zenith-de-nancy.com/evenements/",
+        "lieu": "Zénith de Nancy", "ville": "Maxéville, France", "dept": "54 – Meurthe-et-Moselle",
+        "types": ["Concert", "Concert - Rap / Urbain"],
+    },
+    "Galaxie Amnéville": {
+        "nom": "Galaxie Amnéville", "parseur": "zenith",
+        "url": "https://www.le-galaxie.com/evenements/?type%5B%5D=concert",
+        "lieu": "Le Galaxie", "ville": "Amnéville, France", "dept": "57 – Moselle",
+        "types": ["Concert", "Concert - Rap / Urbain"],
+    },
+    "Arènes de Metz": {
+        "nom": "Arènes de Metz", "parseur": "zenith",
+        "url": "https://www.arenes-de-metz.com/evenements/?type%5B%5D=concert&type%5B%5D=evenement",
+        "lieu": "Les Arènes de Metz", "ville": "Metz, France", "dept": "57 – Moselle",
+        "types": ["Concert", "Concert - Rap / Urbain"],
+    },
+    # Sites en JavaScript (contenu absent du HTML) : à traiter autrement plus tard.
+    # "Péniche Mécanique" (penichemecanique.com), "Nancy Jazz Pulsations",
+    # "Schiltigheim" (billetterie.ville-schiltigheim.fr).
+}
+
+# Alias de salles -> (lieu, ville, département) canoniques. Utilisé quand une
+# source liste plusieurs salles (Headbang) ou parle d'une autre salle
+# (report du Grillen "au Nouma"). L'ordre compte : les alias les plus
+# spécifiques d'abord.
+LIEUX_CANONIQUES = {
+    "zenith strasbourg": ("Zénith de Strasbourg Europe", "Strasbourg, France", "67 – Bas-Rhin"),
+    "zenith de nancy": ("Zénith de Nancy", "Maxéville, France", "54 – Meurthe-et-Moselle"),
+    "zenith nancy": ("Zénith de Nancy", "Maxéville, France", "54 – Meurthe-et-Moselle"),
+    "galaxie": ("Le Galaxie", "Amnéville, France", "57 – Moselle"),
+    "amneville": ("Le Galaxie", "Amnéville, France", "57 – Moselle"),
+    "arenes": ("Les Arènes de Metz", "Metz, France", "57 – Moselle"),
+    "grillen": ("Le Grillen", "Colmar, France", "68 – Haut-Rhin"),
+    "laiterie": ("La Laiterie Strasbourg", "Strasbourg, France", "67 – Bas-Rhin"),
+    "molodoi": ("Le Molodoï", "Strasbourg, France", "67 – Bas-Rhin"),
+    "noumatrouff": ("Le Noumatrouff", "Mulhouse, France", "68 – Haut-Rhin"),
+    "nouma": ("Le Noumatrouff", "Mulhouse, France", "68 – Haut-Rhin"),
+    "dominicains": ("Les Dominicains", "Guebwiller, France", "68 – Haut-Rhin"),
+    "maison bleue": ("La Maison Bleue", "Strasbourg, France", "67 – Bas-Rhin"),
+    "tanzmatten": ("Les Tanzmatten", "Sélestat, France", "67 – Bas-Rhin"),
+    "django": ("Espace Django", "Strasbourg, France", "67 – Bas-Rhin"),
+    "halle verriere": ("La Halle Verrière", "Stiring-Wendel, France", "57 – Moselle"),
+    "dolfus": ("Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
+    "eden": ("Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
+    "peniche mecanique": ("La Péniche Mécanique", "Strasbourg, France", "67 – Bas-Rhin"),
+    "nancy jazz pulsations": ("Nancy Jazz Pulsations", "Nancy, France", "54 – Meurthe-et-Moselle"),
 }
