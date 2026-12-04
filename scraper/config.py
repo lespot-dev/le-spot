@@ -31,7 +31,8 @@ MOTS_CLES_CATEGORIE = {
 }
 
 # Mots qui comptent pour plusieurs catégories : "hip hop" -> Flow, "rock" seul -> Echo.
-PSEUDO_MOTS = {"hip": "Flow", "hop": "Flow", "rnb": "Flow", "rock": "Echo", "groove": "Vibes", "dark": "Ritual", "world": "Vibes"}
+# ("dark" volontairement absent : "Dark Music" peut être Revolt ou Neon -> choix manuel.)
+PSEUDO_MOTS = {"hip": "Flow", "hop": "Flow", "rnb": "Flow", "rock": "Echo", "groove": "Vibes", "world": "Vibes"}
 
 # Sources de scraping : lieu/ville/département fixés par source (mêmes libellés
 # canoniques que Google Agenda), plus fiables que le parsing.
