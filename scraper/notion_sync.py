@@ -99,12 +99,12 @@ class Notion:
                 patch[f"🔵 Lien Deezer {g}"] = {"url": {}}
         if not any(k in existantes for k in ("🟢 Lien événement", "Lien source", "🟢 Lien source")):
             patch["🟢 Lien événement"] = {"url": {}}
-        # On ne crée "🔵 Image / visuel" que si aucun ancien nom ne va le créer
-        # via un renommage (sinon doublon de nom -> erreur 400).
+        # On ne crée que si aucun ancien nom ne va le créer via un renommage
+        # (sinon doublon de nom -> erreur 400).
         if "🔵 Image / visuel" not in existantes and "Image / visuel" not in existantes:
             patch["🔵 Image / visuel"] = {"url": {}}
-        # On ne crée "🟢 Lien Google Agenda" que si aucun ancien nom ne va le
-        # créer via un renommage (sinon doublon de nom -> erreur 400).
+        # On ne crée que si aucun ancien nom ne va le créer via un renommage
+        # (sinon doublon de nom -> erreur 400).
         if not any(k in existantes for k in ("🟢 Lien Google Agenda", "Lien agenda", "🟢 Lien agenda")):
             patch["🟢 Lien Google Agenda"] = {"url": {}}
         if "🟢 Statut" not in existantes:
@@ -115,9 +115,8 @@ class Notion:
             rep = self.session.patch(f"{API}/databases/{self.db}", json={"properties": patch})
             rep.raise_for_status()
             print("[notion] structure mise à jour (renommages + colonnes).")
-        # google_event_id est remplacé par "🟢 Lien Google Agenda" (l'id reste
-        # décodable depuis le lien) : on supprime l'ancienne colonne si elle
-        # existe encore. Échec non bloquant : à faire à la main sinon.
+        # google_event_id -> "🟢 Lien Google Agenda" : on supprime l'ancienne
+        # colonne si elle existe (échec non bloquant : à faire à la main sinon).
         for cle in ("🟢 google_event_id", "google_event_id"):
             if cle in existantes:
                 try:
@@ -200,8 +199,7 @@ class Notion:
         artistes = [g.strip() for g in re.split(r"\s+\+\s+", ev["artistes_brut"]) if g.strip()]
         groupes = [g for g in artistes if groupe_valide(g)][:5]
         proprietes = {
-            # Titre complet ('GROUNDATION - Tribute to BOB MARLEY') ; les
-            # Groupes, eux, sont remplis à partir de la tête d'affiche.
+            # Titre complet ; les Groupes sont remplis à partir de la tête d'affiche.
             "🟢 Artiste / Groupe": {"title": [{"text": {"content": ev.get("titre") or ev["artistes_brut"]}}]},
             "🟢 Date": {"date": {"start": debut}},
             "🟢 Lieu / Salle": {"rich_text": [{"text": {"content": ev.get("lieu", "")}}]},
@@ -223,9 +221,9 @@ class Notion:
         if ev.get("statut_billetterie"):
             proprietes["🟢 Statut"] = {"select": {"name": ev["statut_billetterie"]}}
         if ev.get("complement"):
-            # 'Tribute to BOB MARLEY', 'OVERTURE feat. ...' : précieux pour la suite.
+            # 'Tribute to...', 'OVERTURE feat. ...' : précieux pour la suite.
             proprietes["🔵 Commentaires / Notes"] = {"rich_text": [{"text": {"content": ev["complement"]}}]}
-        # Liens Deezer : playlist (festival + année) ou page artiste par groupe.
+        # Deezer : playlist (festival + année) ou page artiste par groupe.
         if ev.get("type") == "Festival":
             url, trouve = lien_deezer("playlist", f"{ev['artistes_brut']} {debut[:4]}")
             proprietes["🔵 Lien Deezer / Playlist"] = {"url": url}
