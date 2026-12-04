@@ -28,7 +28,6 @@ RENOMMAGES = {
     "Source": "🟢 Source",
     "Lien événement": "🟢 Lien événement",
     "Commentaires / Notes": "🔵 Commentaires / Notes",
-    "Lien Deezer / Playlist": "🔵 Lien Deezer / Playlist",
     "Image / visuel": "🔵 Image / visuel",
     "Validation": "🔵 Validation",
 }
@@ -178,8 +177,9 @@ class Notion:
         # Liens Deezer : playlist (festival + année) ou page artiste par groupe.
         if ev.get("type") == "Festival":
             url, trouve = lien_deezer("playlist", f"{ev['artistes_brut']} {debut[:4]}")
-            proprietes["🔵 Lien Deezer / Playlist"] = {"url": url}
-            if not trouve:
+            if trouve:
+                proprietes["🔵 Lien Deezer 1"] = {"url": url}
+            else:
                 proprietes["🔵 Commentaires / Notes"] = {"rich_text": [
                     {"text": {"content": "Playlist Deezer à compléter : rien trouvé automatiquement."}}]}
         else:
