@@ -24,10 +24,11 @@ RENOMMAGES = {
     "Lieu / Salle": "🟢 Lieu / Salle",
     "Ville / Pays": "🟢 Ville / Pays",
     "Département / Pays": "🟢 Département / Pays",
-    "google_event_id": "🟢 google_event_id",
     "Source": "🟢 Source",
-    "Lien événement": "🟢 Lien agenda",
-    "🟢 Lien événement": "🟢 Lien agenda",
+    "Lien source": "🟢 Lien événement",
+    "🟢 Lien source": "🟢 Lien événement",
+    "Lien agenda": "🟢 Lien Google Agenda",
+    "🟢 Lien agenda": "🟢 Lien Google Agenda",
     "Commentaires / Notes": "🔵 Commentaires / Notes",
     "Lien Deezer / Playlist": "🔵 Lien Deezer / Playlist",
     "Image / visuel": "🔵 Image / visuel",
@@ -74,9 +75,11 @@ class Notion:
         reponse.raise_for_status()
         existantes = reponse.json().get("properties", {})
         patch = {}
+        cibles_prises = set(existantes)  # évite de renommer vers un nom déjà pris (erreur 400)
         for ancien, nouveau in RENOMMAGES.items():
-            if ancien in existantes:
+            if ancien in existantes and nouveau not in cibles_prises:
                 patch[ancien] = {"name": nouveau}
+                cibles_prises.add(nouveau)
         if "🔵 Validation" not in existantes and "Validation" not in existantes:
             patch["🔵 Validation"] = {"select": {"options": [
                 {"name": "À vérifier"}, {"name": "Validé"},
@@ -94,16 +97,16 @@ class Notion:
                 patch[f"🟢 Groupe {g}"] = {"rich_text": {}}
             if f"🔵 Lien Deezer {g}" not in existantes:
                 patch[f"🔵 Lien Deezer {g}"] = {"url": {}}
-        if "🟢 Lien source" not in existantes:
-            patch["🟢 Lien source"] = {"url": {}}
+        if not any(k in existantes for k in ("🟢 Lien événement", "Lien source", "🟢 Lien source")):
+            patch["🟢 Lien événement"] = {"url": {}}
         # On ne crée "🔵 Image / visuel" que si aucun ancien nom ne va le créer
         # via un renommage (sinon doublon de nom -> erreur 400).
         if "🔵 Image / visuel" not in existantes and "Image / visuel" not in existantes:
             patch["🔵 Image / visuel"] = {"url": {}}
-        # On ne crée "🟢 Lien agenda" que si aucun ancien nom ne va le créer
-        # via un renommage (sinon doublon de nom -> erreur 400).
-        if not any(k in existantes for k in ("🟢 Lien agenda", "Lien événement", "🟢 Lien événement")):
-            patch["🟢 Lien agenda"] = {"url": {}}
+        # On ne crée "🟢 Lien Google Agenda" que si aucun ancien nom ne va le
+        # créer via un renommage (sinon doublon de nom -> erreur 400).
+        if not any(k in existantes for k in ("🟢 Lien Google Agenda", "Lien agenda", "🟢 Lien agenda")):
+            patch["🟢 Lien Google Agenda"] = {"url": {}}
         if "🟢 Statut" not in existantes:
             patch["🟢 Statut"] = {"select": {"options": [
                 {"name": "Complet"}, {"name": "Annulé"}, {"name": "Vérifier annulation"},
@@ -112,6 +115,19 @@ class Notion:
             rep = self.session.patch(f"{API}/databases/{self.db}", json={"properties": patch})
             rep.raise_for_status()
             print("[notion] structure mise à jour (renommages + colonnes).")
+        # google_event_id est remplacé par "🟢 Lien Google Agenda" (l'id reste
+        # décodable depuis le lien) : on supprime l'ancienne colonne si elle
+        # existe encore. Échec non bloquant : à faire à la main sinon.
+        for cle in ("🟢 google_event_id", "google_event_id"):
+            if cle in existantes:
+                try:
+                    self.session.patch(
+                        f"{API}/databases/{self.db}",
+                        json={"properties": {cle: None}},
+                    ).raise_for_status()
+                    print(f"[notion] colonne {cle} supprimée (remplacée par 🟢 Lien Google Agenda).")
+                except requests.RequestException:
+                    print(f"[notion] impossible de supprimer {cle} automatiquement (à faire à la main).")
 
     # ---------- lecture ----------
     def lignes_existantes(self) -> list[dict]:
@@ -138,8 +154,8 @@ class Notion:
                     "date": self._date_debut(props.get("🟢 Date")),
                     "lieu_norm": normaliser(self._texte(props.get("🟢 Lieu / Salle"))),
                     "empreinte": empreinte_artistes(titre),
-                    "google_event_id": self._texte(props.get("🟢 google_event_id")),
-                    "url": (props.get("🟢 Lien source") or {}).get("url") or self._texte(props.get("🟢 Lien source")),
+                    "lien_agenda": (props.get("🟢 Lien Google Agenda") or {}).get("url") or "",
+                    "url": (props.get("🟢 Lien événement") or {}).get("url") or self._texte(props.get("🟢 Lien événement")),
                     "image": (props.get("🔵 Image / visuel") or {}).get("url") or "",
                     "validation": self._select(props.get("🔵 Validation")),
                     "source": self._select(props.get("🟢 Source")),
@@ -153,7 +169,8 @@ class Notion:
     def creer(self, ev: dict):
         corps = {"parent": {"database_id": self.db}, "properties": self._proprietes(ev)}
         reponse = self.session.post(f"{API}/pages", json=corps)
-        reponse.raise_for_status()
+        if reponse.status_code >= 300:
+            raise RuntimeError(f"Notion {reponse.status_code} : {reponse.text}")
         return reponse.json()
 
     def mettre_a_jour(self, page_id: str, ev: dict, champs: set[str]):
@@ -175,7 +192,11 @@ class Notion:
     def _proprietes(self, ev: dict) -> dict:
         from normalize import groupe_valide
 
-        debut = ev["date"] + (f"T{ev['heure']}:00+01:00" if ev.get("heure") else "")
+        heure = ev.get("heure") or ""
+        # Garde : Notion refuse une heure invalide (400). '19h30', '?'... -> pas d'heure.
+        if not re.match(r"^(0[01]\d|2[0-3]):[0-5]\d$", heure):
+            heure = ""
+        debut = ev["date"] + (f"T{heure}:00+01:00" if heure else "")
         artistes = [g.strip() for g in re.split(r"\s+\+\s+", ev["artistes_brut"]) if g.strip()]
         groupes = [g for g in artistes if groupe_valide(g)][:5]
         proprietes = {
@@ -193,14 +214,12 @@ class Notion:
             proprietes["🟢 Département / Pays"] = {"rich_text": [{"text": {"content": ev["departement"]}}]}
         for i, g in enumerate(groupes, start=1):
             proprietes[f"🟢 Groupe {i}"] = {"rich_text": [{"text": {"content": g}}]}
-        if ev.get("image"):
+        if ev.get("image") and str(ev["image"]).startswith(("http://", "https://")):
             proprietes["🔵 Image / visuel"] = {"url": ev["image"]}
         if ev.get("categorie"):
             proprietes["🟢 Catégorie"] = {"select": {"name": ev["categorie"]}}
-        if ev.get("google_event_id"):
-            proprietes["🟢 google_event_id"] = {"rich_text": [{"text": {"content": ev["google_event_id"]}}]}
         if ev.get("url_billetterie"):
-            proprietes["🟢 Lien source"] = {"url": ev["url_billetterie"]}
+            proprietes["🟢 Lien événement"] = {"url": ev["url_billetterie"]}
         if ev.get("statut_billetterie"):
             proprietes["🟢 Statut"] = {"select": {"name": ev["statut_billetterie"]}}
         if ev.get("complement"):
