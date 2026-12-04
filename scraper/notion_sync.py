@@ -26,7 +26,8 @@ RENOMMAGES = {
     "Département / Pays": "🟢 Département / Pays",
     "google_event_id": "🟢 google_event_id",
     "Source": "🟢 Source",
-    "Lien événement": "🟢 Lien événement",
+    "Lien événement": "🟢 Lien agenda",
+    "🟢 Lien événement": "🟢 Lien agenda",
     "Commentaires / Notes": "🔵 Commentaires / Notes",
     "Lien Deezer / Playlist": "🔵 Lien Deezer / Playlist",
     "Image / visuel": "🔵 Image / visuel",
@@ -93,6 +94,16 @@ class Notion:
                 patch[f"🟢 Groupe {g}"] = {"rich_text": {}}
             if f"🔵 Lien Deezer {g}" not in existantes:
                 patch[f"🔵 Lien Deezer {g}"] = {"url": {}}
+        if "🟢 Lien source" not in existantes:
+            patch["🟢 Lien source"] = {"url": {}}
+        # On ne crée "🟢 Lien agenda" que si aucun ancien nom ne va le créer
+        # via un renommage (sinon doublon de nom -> erreur 400).
+        if not any(k in existantes for k in ("🟢 Lien agenda", "Lien événement", "🟢 Lien événement")):
+            patch["🟢 Lien agenda"] = {"url": {}}
+        if "🟢 Statut" not in existantes:
+            patch["🟢 Statut"] = {"select": {"options": [
+                {"name": "Complet"}, {"name": "Annulé"}, {"name": "Vérifier annulation"},
+            ]}}
         if patch:
             rep = self.session.patch(f"{API}/databases/{self.db}", json={"properties": patch})
             rep.raise_for_status()
@@ -101,7 +112,7 @@ class Notion:
     # ---------- lecture ----------
     def lignes_existantes(self) -> list[dict]:
         """Toutes les lignes de la base, avec les champs utiles au dédoublonnage."""
-        from normalize import empreinte_artistes, noms_artistes, normaliser
+        from normalize import empreinte_artistes, noms_artistes, normaliser, tete_affiche
 
         lignes, cursor = [], None
         while True:
@@ -114,7 +125,8 @@ class Notion:
             for item in donnees.get("results", []):
                 props = item.get("properties", {})
                 titre = self._texte(props.get("🟢 Artiste / Groupe"))
-                noms = noms_artistes(titre)
+                tete, _ = tete_affiche(titre)
+                noms = noms_artistes(tete)
                 lignes.append({
                     "page_id": item["id"],
                     "titre": titre,
@@ -123,7 +135,7 @@ class Notion:
                     "lieu_norm": normaliser(self._texte(props.get("🟢 Lieu / Salle"))),
                     "empreinte": empreinte_artistes(titre),
                     "google_event_id": self._texte(props.get("🟢 google_event_id")),
-                    "url": (props.get("🟢 Lien événement") or {}).get("url") or self._texte(props.get("🟢 Lien événement")),
+                    "url": (props.get("🟢 Lien source") or {}).get("url") or self._texte(props.get("🟢 Lien source")),
                     "validation": self._select(props.get("🔵 Validation")),
                     "source": self._select(props.get("🟢 Source")),
                 })
@@ -147,6 +159,13 @@ class Notion:
         reponse.raise_for_status()
         return reponse.json()
 
+    def signaler_disparition(self, page_id: str):
+        """Ligne Laiterie à venir devenue introuvable sur le site : à vérifier."""
+        corps = {"properties": {"🟢 Statut": {"select": {"name": "Vérifier annulation"}}}}
+        reponse = self.session.patch(f"{API}/pages/{page_id}", json=corps)
+        reponse.raise_for_status()
+        return reponse.json()
+
     # ---------- helpers ----------
     def _proprietes(self, ev: dict) -> dict:
         from normalize import groupe_valide
@@ -155,7 +174,9 @@ class Notion:
         artistes = [g.strip() for g in re.split(r"\s+\+\s+", ev["artistes_brut"]) if g.strip()]
         groupes = [g for g in artistes if groupe_valide(g)][:5]
         proprietes = {
-            "🟢 Artiste / Groupe": {"title": [{"text": {"content": ev["artistes_brut"]}}]},
+            # Titre complet ('GROUNDATION - Tribute to BOB MARLEY') ; les
+            # Groupes, eux, sont remplis à partir de la tête d'affiche.
+            "🟢 Artiste / Groupe": {"title": [{"text": {"content": ev.get("titre") or ev["artistes_brut"]}}]},
             "🟢 Date": {"date": {"start": debut}},
             "🟢 Lieu / Salle": {"rich_text": [{"text": {"content": ev.get("lieu", "")}}]},
             "🟢 Ville / Pays": {"rich_text": [{"text": {"content": ev.get("ville", "")}}]},
@@ -174,7 +195,12 @@ class Notion:
         if ev.get("google_event_id"):
             proprietes["🟢 google_event_id"] = {"rich_text": [{"text": {"content": ev["google_event_id"]}}]}
         if ev.get("url_billetterie"):
-            proprietes["🟢 Lien événement"] = {"url": ev["url_billetterie"]}
+            proprietes["🟢 Lien source"] = {"url": ev["url_billetterie"]}
+        if ev.get("statut_billetterie"):
+            proprietes["🟢 Statut"] = {"select": {"name": ev["statut_billetterie"]}}
+        if ev.get("complement"):
+            # 'Tribute to BOB MARLEY', 'OVERTURE feat. ...' : précieux pour la suite.
+            proprietes["🔵 Commentaires / Notes"] = {"rich_text": [{"text": {"content": ev["complement"]}}]}
         # Liens Deezer : playlist (festival + année) ou page artiste par groupe.
         if ev.get("type") == "Festival":
             url, trouve = lien_deezer("playlist", f"{ev['artistes_brut']} {debut[:4]}")
