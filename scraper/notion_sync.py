@@ -79,8 +79,8 @@ class Notion:
                 patch[ancien] = {"name": nouveau}
         if "🔵 Validation" not in existantes and "Validation" not in existantes:
             patch["🔵 Validation"] = {"select": {"options": [
-                {"name": "À vérifier"}, {"name": "Vérifié"},
-                {"name": "Publié"}, {"name": "Écarté"},
+                {"name": "À vérifier"}, {"name": "Validé"},
+                {"name": "Écarté"},
             ]}}
         if "🟢 Source" not in existantes and "Source" not in existantes:
             patch["🟢 Source"] = {"select": {"options": [
