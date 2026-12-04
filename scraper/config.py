@@ -37,8 +37,8 @@ PSEUDO_MOTS = {"hip": "Flow", "hop": "Flow", "rnb": "Flow", "rock": "Echo", "gro
 # Sources de scraping : lieu/ville/département fixés par source (mêmes libellés
 # canoniques que Google Agenda), plus fiables que le parsing.
 # "parseur" choisit la fonction de scraping (sources.py) ;
-# "types" filtre les familles d'événements (Zénith...) ;
-# "categories" filtre les catégories affichées par le site (Molodoï...).
+# "types" filtre les familles d'événements (réseau Zénith...) ;
+# "categories" / "genres_exclus" filtre les catégories affichées par le site.
 SOURCES = {
     "Laiterie": {
         "nom": "Laiterie", "parseur": "laiterie",
@@ -81,37 +81,49 @@ SOURCES = {
         "nom": "Molodoï", "parseur": "molodoi",
         "url": "https://www.molodoi.net/events/programmation.html",
         "lieu": "Le Molodoï", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
-        # catégories affichées par le site à retenir :
-        "categories": ["Concert", "Concerts", "Festival", "DJ", "Sound System"],
+        # catégories affichées par le site à retenir (correspondance souple :
+        # 'Festi' compte comme 'Festival', 'Concerts' comme 'Concert') :
+        "categories": ["Concert", "Festival", "DJ", "Sound System"],
     },
     "Espace Django": {
         "nom": "Espace Django", "parseur": "django",
         "url": "https://www.espacedjango.eu/programmation/",
         "lieu": "Espace Django", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
     },
+    "Noumatrouff": {
+        "nom": "Noumatrouff", "parseur": "noumatrouff",
+        # agenda en JavaScript : on passe par le sitemap des pages événement
+        "url": "https://noumatrouff.soticket.net/sitemap.xml",
+        "lieu": "Le Noumatrouff", "ville": "Mulhouse, France", "dept": "68 – Haut-Rhin",
+    },
+    "Dominicains": {
+        "nom": "Dominicains", "parseur": "dominicains",
+        "url": "https://www.les-dominicains.com/les-spectacles",
+        "lieu": "Les Dominicains", "ville": "Guebwiller, France", "dept": "68 – Haut-Rhin",
+    },
     "Zénith Strasbourg": {
         "nom": "Zénith Strasbourg", "parseur": "zenith",
         "url": "https://www.zenith-strasbourg.fr/evenements/",
         "lieu": "Zénith de Strasbourg Europe", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
-        "types": ["Concert", "Concert - Rap / Urbain"],
+        "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival"],
     },
     "Zénith Nancy": {
         "nom": "Zénith Nancy", "parseur": "zenith",
         "url": "https://www.zenith-de-nancy.com/evenements/",
         "lieu": "Zénith de Nancy", "ville": "Maxéville, France", "dept": "54 – Meurthe-et-Moselle",
-        "types": ["Concert", "Concert - Rap / Urbain"],
+        "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival"],
     },
     "Galaxie Amnéville": {
         "nom": "Galaxie Amnéville", "parseur": "zenith",
         "url": "https://www.le-galaxie.com/evenements/?type%5B%5D=concert",
         "lieu": "Le Galaxie", "ville": "Amnéville, France", "dept": "57 – Moselle",
-        "types": ["Concert", "Concert - Rap / Urbain"],
+        "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival"],
     },
     "Arènes de Metz": {
         "nom": "Arènes de Metz", "parseur": "zenith",
         "url": "https://www.arenes-de-metz.com/evenements/?type%5B%5D=concert&type%5B%5D=evenement",
         "lieu": "Les Arènes de Metz", "ville": "Metz, France", "dept": "57 – Moselle",
-        "types": ["Concert", "Concert - Rap / Urbain"],
+        "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival"],
     },
     # Sites en JavaScript (contenu absent du HTML) : à traiter autrement plus tard.
     # "Péniche Mécanique" (penichemecanique.com), "Nancy Jazz Pulsations",
