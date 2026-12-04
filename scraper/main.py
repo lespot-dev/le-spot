@@ -43,9 +43,6 @@ def main():
     evenements = collecter_toutes_sources()
     print(f"[collecte] {len(evenements)} événement(s) trouvé(s) dans les sources.")
 
-    for ev in evenements:
-        print(f" [img] {ev['artistes_brut'][:40]} -> {ev.get('image') or '-'}")
-    
     if args.dump:
         from bs4 import BeautifulSoup
         from sources import http_get
@@ -76,14 +73,7 @@ def main():
         else:
             # Fusion douce : on ne touche pas aux champs déjà validés, on complète.
             if ligne["validation"] != "Écarté":
-                champs = {"🟢 Catégorie", "🟢 Source"}
-                if not ligne["google_event_id"]:
-                    # Sans événement agenda lié, le site des salles fait foi :
-                    # on rafraîchit le factuel (heure, lieu, affiche...).
-                    champs |= {"🟢 Date", "🟢 Type", "🟢 Lieu / Salle", "🟢 Ville / Pays",
-                               "🟢 Département / Pays", "🟢 Groupe 1", "🟢 Groupe 2",
-                               "🟢 Groupe 3", "🟢 Groupe 4", "🟢 Groupe 5"}
-                notion.mettre_a_jour(ligne["page_id"], ev, champs)
+                notion.mettre_a_jour(ligne["page_id"], ev, {"🟢 Catégorie", "🟢 Source"})
                 mises_a_jour += 1
             print(f" [doublon {mode}] {ev['artistes_brut']} -> {ligne['titre'] or ligne['page_id']}")
 
