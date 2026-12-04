@@ -7,7 +7,7 @@ from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 
 from config import SOURCES
-from normalize import detecter_categorie, groupe_valide, sans_accents
+from normalize import detecter_categorie, groupe_valide, sans_accents, tete_affiche
 
 MOIS_FR = {
     "janvier": 1, "fevrier": 2, "mars": 3, "avril": 4, "mai": 5, "juin": 6,
@@ -42,7 +42,10 @@ def _choisir_image(carte, url_page: str) -> str:
     """Première image utile de la carte (l'affiche), en évitant les icônes du thème."""
     for img in carte.find_all("img"):
         src = img.get("src") or img.get("data-src") or ""
-        if not src or src.startswith("data:") or "/themes/" in src:
+        # On ne garde que les vraies affiches (uploads du site) : pas les
+        # icônes du thème, ni les URL 'data:' ou 'blob:'.
+        if not src or src.startswith("data:") or src.startswith("blob:") \
+                or "/wp-content/uploads/" not in src:
             continue
         src = urljoin(url_page, src.strip())
         # Retire le suffixe de recadrage WordPress : '-700x329.jpg' -> '.jpg'
@@ -78,6 +81,7 @@ def scraper_laiterie() -> list[dict]:
             titre = carte.find("h4").get_text(" ", strip=True)
             if not titre:
                 continue
+            tete, complement = tete_affiche(titre)
             lignes = [l.strip() for l in carte.get_text("\n").split("\n") if l.strip()]
 
             # 1) La ligne date+heure COMPLÈTE de la carte (avec année et heure).
@@ -110,10 +114,12 @@ def scraper_laiterie() -> list[dict]:
                 if ligne.startswith("#") and not genres:
                     genres = ligne.lstrip("#").strip()
                 elif ligne.upper() == "COMPLET":
-                    statut = "COMPLET"
+                    statut = "Complet"
+                elif "ANNUL" in ligne.upper():
+                    statut = "Annulé"
 
             # 3) Artistes : tête d'affiche + premières parties, sans mentions vides.
-            artistes = [g.strip() for g in re.split(r"\s+\+\s+", titre) if g.strip()]
+            artistes = [g.strip() for g in re.split(r"\s+\+\s+", tete) if g.strip()]
             if support_brut:
                 support = re.sub(r"^\+\s*", "", support_brut)
                 artistes += [g.strip() for g in re.split(r"\s+\+\s+", support) if g.strip()]
@@ -128,6 +134,8 @@ def scraper_laiterie() -> list[dict]:
             vus.add(cle)
 
             evenements.append({
+                "titre": titre,
+                "complement": complement,
                 "artistes_brut": artistes_brut,
                 "date": date_ev.isoformat(),
                 "heure": heure,
