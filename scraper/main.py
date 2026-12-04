@@ -55,7 +55,7 @@ def main():
     if not args.envoyer:
         for ev in evenements:
             print(f" - {ev['date']} {ev.get('heure') or ''} | {ev['artistes_brut']} | "
-                  f"{ev['lieu']} | {ev.get('categorie') or '?'} | {ev['genres'][:60]}")
+                  f"{ev['lieu']} | {ev.get('categorie') or '?'} | {ev.get('genres', '')[:60]}")
         print("[collecte] mode rapport : rien n'a été écrit dans Notion (relancer avec --envoyer).")
         return
 
