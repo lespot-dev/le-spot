@@ -114,11 +114,18 @@ def scraper_laiterie() -> list[dict]:
                 continue
             vus.add(cle)
 
-            # Image : dernière image vue avant le titre (approximation ; colonne 🔵).
+            # Image : première image exploitable avant le titre (approximation ; colonne 🔵).
             image = ""
             img_el = t_el.find_previous("img")
-            if img_el is not None:
-                image = img_el.get("src") or img_el.get("data-src") or ""
+            while img_el is not None:
+                src = img_el.get("data-src") or img_el.get("src") or ""
+                if not src and img_el.get("srcset"):
+                    src = img_el["srcset"].split(",")[0].split(" ")[0].strip()
+                if (src.startswith("http") and "logo" not in src.lower()
+                        and not src.startswith("data:")):
+                    image = src
+                    break
+                img_el = img_el.find_previous("img")
 
             evenements.append({
                 "artistes_brut": artistes_brut,
