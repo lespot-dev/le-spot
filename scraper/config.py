@@ -18,15 +18,16 @@ COLORID_VERS_CATEGORIE = {
 }
 
 # Détection de catégorie à partir des genres affichés sur les sites.
-# Les catégories sont scorées par nombre de mots-clés trouvés.
+# Les catégories sont scorées par nombre de mots-clés trouvés (un mot-clé peut
+# être une expression comme "musique du monde").
 MOTS_CLES_CATEGORIE = {
-    "Revolt": ["metal", "metallique", "punk", "hardcore", "stoner", "doom", "grunge", "heavy", "rage"],
-    "Neon": ["electro", "techno", "house", "trance", "psytrance", "drum", "dnb", "idm", "club", "cyb"],
-    "Echo": ["indie", "folk", "acoustic", "singer", "songwriter", "shoegaze", "dream"],
-    "Glow": ["pop", "chanson"],
+    "Revolt": ["metal", "metallique", "punk", "hardcore", "stoner", "doom", "grunge", "heavy", "rage", "grindcore", "thrash"],
+    "Neon": ["electro", "techno", "house", "trance", "psytrance", "drum", "dnb", "idm", "club", "cyb", "bass", "dubstep", "tekno", "acid", "rave"],
+    "Echo": ["indie", "folk", "acoustic", "singer", "songwriter", "shoegaze", "dream", "post rock"],
+    "Glow": ["pop", "chanson", "chanson francaise", "variete"],
     "Flow": ["rap", "hip", "hop", "drill", "trap", "rnb"],
-    "Harmony": ["classique", "classical", "jazz", "baroque", "avant-prog"],
-    "Vibes": ["reggae", "soul", "funk", "dub", "blues", "afrobeat", "groove"],
+    "Harmony": ["classique", "classical", "jazz", "baroque", "avant-prog", "opera"],
+    "Vibes": ["reggae", "soul", "funk", "dub", "blues", "afrobeat", "groove", "gospel", "musique du monde"],
     "Ritual": ["pagan", "neo-folk", "medieval", "ritual", "dark"],
 }
 
@@ -105,25 +106,25 @@ SOURCES = {
         "nom": "Zénith Strasbourg", "parseur": "zenith",
         "url": "https://www.zenith-strasbourg.fr/evenements/",
         "lieu": "Zénith de Strasbourg Europe", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
-        "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival"],
+        "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival", "Spectacle musical"],
     },
     "Zénith Nancy": {
         "nom": "Zénith Nancy", "parseur": "zenith",
         "url": "https://www.zenith-de-nancy.com/evenements/",
         "lieu": "Zénith de Nancy", "ville": "Maxéville, France", "dept": "54 – Meurthe-et-Moselle",
-        "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival"],
+        "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival", "Spectacle musical"],
     },
     "Galaxie Amnéville": {
         "nom": "Galaxie Amnéville", "parseur": "zenith",
         "url": "https://www.le-galaxie.com/evenements/?type%5B%5D=concert",
         "lieu": "Le Galaxie", "ville": "Amnéville, France", "dept": "57 – Moselle",
-        "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival"],
+        "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival", "Spectacle musical"],
     },
     "Arènes de Metz": {
         "nom": "Arènes de Metz", "parseur": "zenith",
         "url": "https://www.arenes-de-metz.com/evenements/?type%5B%5D=concert&type%5B%5D=evenement",
         "lieu": "Les Arènes de Metz", "ville": "Metz, France", "dept": "57 – Moselle",
-        "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival"],
+        "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival", "Spectacle musical"],
     },
     # Sites en JavaScript (contenu absent du HTML) : à traiter autrement plus tard.
     # "Péniche Mécanique" (penichemecanique.com), "Nancy Jazz Pulsations",
