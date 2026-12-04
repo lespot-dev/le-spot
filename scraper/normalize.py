@@ -50,13 +50,37 @@ def similarite(a: str, b: str) -> float:
 
 
 def detecter_categorie(genres: str) -> str:
-    """Score les catégories par nombre de mots-clés trouvés dans les genres."""
+    """Score les catégories par nombre de mots-clés trouvés dans les genres.
+
+    Les pseudo-mots (PSEUDO_MOTS) ajoutent un point à leur catégorie sans
+    disparaître du décompte : l'ancienne version les remplaçait, et
+    "Hip-hop" (-> {Flow}) ne matchait plus les mots-clés "hip"/"hop" de Flow,
+    d'où des catégories vides.
+    """
     mots = set(normaliser(genres).split())
-    remplace = {m: PSEUDO_MOTS[m] for m in mots if m in PSEUDO_MOTS}
-    mots = (mots - set(remplace)) | set(remplace.values())
-    scores = {}
+    scores = {categorie: 0 for categorie in MOTS_CLES_CATEGORIE}
     for categorie, cles in MOTS_CLES_CATEGORIE.items():
-        score = sum(1 for cle in cles if cle in mots)
-        if score:
-            scores[categorie] = score
-    return max(scores, key=scores.get) if scores else ""
+        scores[categorie] += sum(1 for cle in cles if cle in mots)
+    for mot, categorie in PSEUDO_MOTS.items():
+        if mot in mots:
+            scores[categorie] += 1
+    meilleur = max(scores, key=scores.get)
+    return meilleur if scores[meilleur] > 0 else ""
+
+
+def tete_affiche(titre: str) -> tuple[str, str]:
+    """Extrait la tête d'affiche d'un titre d'événement.
+
+    'GROUNDATION - Tribute to BOB MARLEY'      -> ('GROUNDATION', 'Tribute to BOB MARLEY')
+    'WORAKLS présente OVERTURE feat. X + Y'    -> ('WORAKLS', 'OVERTURE feat. X + Y')
+    'DIARY OF DREAMS + DAS ICH'                -> ('DIARY OF DREAMS + DAS ICH', '')
+    Renvoie (tete, complement) ; complement vide si le titre est un simple nom.
+    """
+    titre = (titre or "").strip()
+    m = re.match(r"^(.+?)\s*[-–—]\s*(tribut\w*\s.+)$", titre, re.IGNORECASE)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    m = re.match(r"^(.+?)\s+(?:présente|presente|presents?)\s+(.+)$", titre, re.IGNORECASE)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    return titre, ""
