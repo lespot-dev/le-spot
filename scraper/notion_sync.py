@@ -96,6 +96,10 @@ class Notion:
                 patch[f"🔵 Lien Deezer {g}"] = {"url": {}}
         if "🟢 Lien source" not in existantes:
             patch["🟢 Lien source"] = {"url": {}}
+        # On ne crée "🔵 Image / visuel" que si aucun ancien nom ne va le créer
+        # via un renommage (sinon doublon de nom -> erreur 400).
+        if "🔵 Image / visuel" not in existantes and "Image / visuel" not in existantes:
+            patch["🔵 Image / visuel"] = {"url": {}}
         # On ne crée "🟢 Lien agenda" que si aucun ancien nom ne va le créer
         # via un renommage (sinon doublon de nom -> erreur 400).
         if not any(k in existantes for k in ("🟢 Lien agenda", "Lien événement", "🟢 Lien événement")):
@@ -136,6 +140,7 @@ class Notion:
                     "empreinte": empreinte_artistes(titre),
                     "google_event_id": self._texte(props.get("🟢 google_event_id")),
                     "url": (props.get("🟢 Lien source") or {}).get("url") or self._texte(props.get("🟢 Lien source")),
+                    "image": (props.get("🔵 Image / visuel") or {}).get("url") or "",
                     "validation": self._select(props.get("🔵 Validation")),
                     "source": self._select(props.get("🟢 Source")),
                 })
