@@ -16,8 +16,8 @@ def premier_artiste(ev: dict) -> str:
 def trouver_correspondance(ev: dict, lignes: list[dict]):
     """Renvoie (ligne, mode) si l'événement existe déjà, sinon (None, None).
 
-    Les lignes Écartées sont incluses volontairement : un événement rejeté
-    ne doit pas être recréé par le scraping.
+    Les lignes Écartées sont incluses : un événement rejeté ne doit pas
+    être recréé par le scraping.
     """
     cle_forte = ev.get("url_billetterie")
     empreinte = empreinte_artistes(ev["artistes_brut"])
@@ -101,8 +101,7 @@ def main():
                 mises_a_jour += 1
             print(f" [doublon {mode}] {ev['artistes_brut']} -> {ligne['titre'] or ligne['page_id']}")
 
-    # Lignes Laiterie encore à venir mais devenues introuvables sur le site
-    # (annulées, reportées...) : on signale, sans rien décider à ta place.
+    # Lignes Laiterie à venir devenues introuvables sur le site : on signale.
     cles_collectees = {(ev["date"], premier_artiste(ev)) for ev in evenements}
     a_signaler = [l for l in lignes
                   if l["source"] == "Laiterie" and not l["lien_agenda"]
