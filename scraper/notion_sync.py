@@ -63,12 +63,13 @@ class Notion:
             "Notion-Version": NOTION_VERSION,
             "Content-Type": "application/json",
         })
+        self.timeout = 30  # secondes : évite les workflows bloqués des heures
 
     # ---------- structure ----------
     def assurer_colonnes(self):
         """Renomme les colonnes existantes et crée les manquantes."""
         print(f"[notion] base utilisée : {self.db[:4]}...{self.db[-4:]} (longueur {len(self.db)})")
-        reponse = self.session.get(f"{API}/databases/{self.db}")
+        reponse = self.session.get(f"{API}/databases/{self.db}", timeout=self.timeout)
         reponse.raise_for_status()
         existantes = reponse.json().get("properties", {})
         patch = {}
@@ -93,7 +94,7 @@ class Notion:
             if f"🔵 Lien Deezer {g}" not in existantes:
                 patch[f"🔵 Lien Deezer {g}"] = {"url": {}}
         if patch:
-            rep = self.session.patch(f"{API}/databases/{self.db}", json={"properties": patch})
+            rep = self.session.patch(f"{API}/databases/{self.db}", json={"properties": patch}, timeout=self.timeout)
             rep.raise_for_status()
             print("[notion] structure mise à jour (renommages + colonnes).")
 
@@ -107,7 +108,7 @@ class Notion:
             corps = {"page_size": 100}
             if cursor:
                 corps["start_cursor"] = cursor
-            reponse = self.session.post(f"{API}/databases/{self.db}/query", json=corps)
+            reponse = self.session.post(f"{API}/databases/{self.db}/query", json=corps, timeout=self.timeout)
             reponse.raise_for_status()
             donnees = reponse.json()
             for item in donnees.get("results", []):
@@ -134,7 +135,7 @@ class Notion:
     # ---------- écriture ----------
     def creer(self, ev: dict):
         corps = {"parent": {"database_id": self.db}, "properties": self._proprietes(ev)}
-        reponse = self.session.post(f"{API}/pages", json=corps)
+        reponse = self.session.post(f"{API}/pages", json=corps, timeout=self.timeout)
         reponse.raise_for_status()
         return reponse.json()
 
@@ -142,7 +143,7 @@ class Notion:
         """Ne modifie que les champs listés (fusion sans écraser les données validées)."""
         toutes = self._proprietes(ev)
         corps = {"properties": {k: v for k, v in toutes.items() if k in champs}}
-        reponse = self.session.patch(f"{API}/pages/{page_id}", json=corps)
+        reponse = self.session.patch(f"{API}/pages/{page_id}", json=corps, timeout=self.timeout)
         reponse.raise_for_status()
         return reponse.json()
 
