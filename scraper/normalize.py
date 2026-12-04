@@ -52,19 +52,23 @@ def similarite(a: str, b: str) -> float:
 
 
 def detecter_categorie(genres: str) -> str:
-    """Score les catégories par nombre de mots-clés trouvés dans les genres.
+    """Score les catégories par mots-clés trouvés dans les genres.
 
-    Les pseudo-mots (PSEUDO_MOTS) ajoutent un point à leur catégorie sans
-    disparaître du décompte : l'ancienne version les remplaçait, et
-    "Hip-hop" (-> {Flow}) ne matchait plus les mots-clés "hip"/"hop" de Flow,
-    d'où des catégories vides.
+    Un mot-clé peut être une expression ('musique du monde'). Les pseudo-mots
+    (PSEUDO_MOTS) ajoutent un point à leur catégorie sans disparaître du
+    décompte : 'Hip-hop' (-> {Flow}) matche aussi 'hip'/'hop'.
     """
-    mots = set(normaliser(genres).split())
+    texte = normaliser(genres or "")
+    if not texte:
+        return ""
+    mots = set(texte.split())
     scores = {categorie: 0 for categorie in MOTS_CLES_CATEGORIE}
     for categorie, cles in MOTS_CLES_CATEGORIE.items():
-        scores[categorie] += sum(1 for cle in cles if cle in mots)
+        for cle in cles:
+            cle = normaliser(cle)
+            scores[categorie] += 1 if (cle in texte if " " in cle else cle in mots) else 0
     for mot, categorie in PSEUDO_MOTS.items():
-        if mot in mots:
+        if normaliser(mot) in mots:
             scores[categorie] += 1
     meilleur = max(scores, key=scores.get)
     return meilleur if scores[meilleur] > 0 else ""
