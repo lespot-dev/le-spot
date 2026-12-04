@@ -43,6 +43,9 @@ def main():
     evenements = collecter_toutes_sources()
     print(f"[collecte] {len(evenements)} événement(s) trouvé(s) dans les sources.")
 
+    for ev in evenements:
+        print(f" [img] {ev['artistes_brut'][:40]} -> {ev.get('image') or '-'}")
+    
     if args.dump:
         from bs4 import BeautifulSoup
         from sources import http_get
