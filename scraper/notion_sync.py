@@ -218,10 +218,11 @@ class Notion:
             proprietes["🟢 Catégorie"] = {"select": {"name": ev["categorie"]}}
         if ev.get("url_billetterie"):
             proprietes["🟢 Lien événement"] = {"url": ev["url_billetterie"]}
-        # Toujours présent : None VIDE le champ Notion. Sans ça, un 'Annulé'
-        # périmé (Disiz au Zénith) resterait si le site ne l'affiche plus.
+        # Toujours présent : {"select": null} VIDE le champ (format officiel
+        # Notion pour nettoyer ; un null nu est refusé, erreur 400). Sans ça,
+        # un 'Annulé' périmé (Disiz au Zénith) resterait affiché.
         proprietes["🟢 Statut"] = ({"select": {"name": ev["statut_billetterie"]}}
-                                   if ev.get("statut_billetterie") else None)
+                                   if ev.get("statut_billetterie") else {"select": None})
         if ev.get("complement"):
             # 'Tribute to...', 'OVERTURE feat. ...' : précieux pour la suite.
             proprietes["🔵 Commentaires / Notes"] = {"rich_text": [{"text": {"content": ev["complement"]}}]}
