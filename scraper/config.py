@@ -201,7 +201,9 @@ SOURCES = {
     },
     # Sites en JavaScript (contenu absent du HTML) : à traiter autrement plus tard.
     # "Péniche Mécanique" (penichemecanique.com), "Nancy Jazz Pulsations",
-    # "Schiltigheim" (billetterie.ville-schiltigheim.fr).
+    # "Schiltigheim" : base demandée https://www.ville-schiltigheim.fr/agenda/
+    # ?categorie=culture (fiche + bouton billetterie + tarifs 'Plein 28€') ;
+    # agenda 100 % JS : timeout même avec rendu JS, à reprendre plus tard.
 }
 
 # Alias de salles -> (lieu, ville, département) canoniques. Utilisé quand une
