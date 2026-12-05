@@ -141,7 +141,9 @@ SOURCES = {
         # date exacte lue sur la page de chaque événement.
         "url": "https://www.zone51.net/agenda/",
         "api": "https://www.zone51.net/wp-json/wp/v2/evenement",
-        "lieu": "Zone51", "ville": "Sélestat, France", "dept": "67 – Bas-Rhin",
+        # Association, pas une salle : lieu lu sur chaque page d'événement
+        # (ex. 'Le Caméléon' à Sélestat), vide si inconnu.
+        "lieu": "", "ville": "Sélestat, France", "dept": "67 – Bas-Rhin",
     },
     "Marché Off": {
         "nom": "Marché Off", "parseur": "marche_off",
@@ -171,12 +173,12 @@ SOURCES = {
         "nom": "Z7 Pratteln", "parseur": "z7",
         # Calendrier en bas de la page d'accueil (ancre #event-calendar).
         "url": "https://z-7.ch/fr/",
-        "lieu": "Z7 Konzertfabrik", "ville": "Pratteln, Suisse", "dept": "Suisse – Bâle-Campagne",
+        "lieu": "Z7 Konzertfabrik", "ville": "Pratteln, Suisse", "dept": "Suisse",
     },
     "PMC Strasbourg": {
         "nom": "PMC Strasbourg", "parseur": "pmc",
         "url": "https://www.strasbourg-events.com/fr/spectacles-concerts",
-        "lieu": "Palais de la Musique et des Congrès", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+        "lieu": "PMC", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
     },
     "La Grenze": {
         "nom": "La Grenze", "parseur": "grenze",
@@ -218,18 +220,18 @@ LIEUX_CANONIQUES = {
     "django": ("Espace Django", "Strasbourg, France", "67 – Bas-Rhin"),
     "halle verriere": ("La Halle Verrière", "Stiring-Wendel, France", "57 – Moselle"),
     "point d'eau": ("Le Point d'Eau", "Ostwald, France", "67 – Bas-Rhin"),
-    "zone51": ("Zone51", "Sélestat, France", "67 – Bas-Rhin"),
-    "zone 51": ("Zone51", "Sélestat, France", "67 – Bas-Rhin"),
+    # Pas d'alias 'zone51' : Zone51 est l'association, pas une salle.
     "salle europe": ("Salle Europe", "Colmar, France", "68 – Haut-Rhin"),
     "theatre colmar": ("Salle Europe", "Colmar, France", "68 – Haut-Rhin"),
     "illiade": ("L'Illiade", "Illkirch-Graffenstaden, France", "67 – Bas-Rhin"),
     "marche off": ("Marché Off", "Strasbourg, France", "67 – Bas-Rhin"),
-    "z7": ("Z7 Konzertfabrik", "Pratteln, Suisse", "Suisse – Bâle-Campagne"),
-    "z-7": ("Z7 Konzertfabrik", "Pratteln, Suisse", "Suisse – Bâle-Campagne"),
-    "pratteln": ("Z7 Konzertfabrik", "Pratteln, Suisse", "Suisse – Bâle-Campagne"),
-    "pmc": ("Palais de la Musique et des Congrès", "Strasbourg, France", "67 – Bas-Rhin"),
-    "palais des congres": ("Palais de la Musique et des Congrès", "Strasbourg, France", "67 – Bas-Rhin"),
+    "z7": ("Z7 Konzertfabrik", "Pratteln, Suisse", "Suisse"),
+    "z-7": ("Z7 Konzertfabrik", "Pratteln, Suisse", "Suisse"),
+    "pratteln": ("Z7 Konzertfabrik", "Pratteln, Suisse", "Suisse"),
+    "pmc": ("PMC", "Strasbourg, France", "67 – Bas-Rhin"),
+    "palais des congres": ("PMC", "Strasbourg, France", "67 – Bas-Rhin"),
     "parc expo": ("Parc des Expositions", "Strasbourg, France", "67 – Bas-Rhin"),
+    "cameleon": ("Le Caméléon", "Sélestat, France", "67 – Bas-Rhin"),
     "grenze": ("La Grenze", "Strasbourg, France", "67 – Bas-Rhin"),
     "choucrouterie": ("Théâtre de la Choucrouterie", "Strasbourg, France", "67 – Bas-Rhin"),
     "dolfus": ("Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
