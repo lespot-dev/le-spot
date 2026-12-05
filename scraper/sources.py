@@ -986,10 +986,15 @@ def scraper_pointdeau(nom: str = "Point d'Eau") -> list[dict]:
                 heure = f"{int(details['hour']):02d}h{int(details.get('minutes') or 0):02d}"
             if heure in ("", "00h00"):  # horaires parfois absents de l'API : page détail
                 try:
-                    page_pe = BeautifulSoup(http_get(ev.get("url") or ""), "html.parser").get_text(" ", strip=True)
-                    m_h = re.search(r"(\d{1,2})\s*h\s*(\d{2})", page_pe)
+                    page_pe = BeautifulSoup(http_get(ev.get("url") or ""), "html.parser").get_text("\n", strip=True)
+                    # 'DATE / HEURE : Dimanche 6 décembre 2026 dès 14h' : ligne
+                    # dédiée d'abord, minutes optionnelles ('dès 14h' -> 14:00).
+                    ligne_h = next((l for l in page_pe.split("\n")
+                                    if re.search(r"date\s*/\s*heure", l, re.IGNORECASE)), "")
+                    m_h = (re.search(r"(\d{1,2})\s*h\s*(\d{2})?", ligne_h, re.IGNORECASE)
+                           or re.search(r"(\d{1,2})\s*h\s*(\d{2})?", page_pe))
                     if m_h:
-                        heure = f"{m_h.group(1)}h{m_h.group(2)}"
+                        heure = f"{m_h.group(1)}h{m_h.group(2) or '00'}"
                 except Exception:
                     pass
             image = (ev.get("image") or {}).get("url") or ""
@@ -1007,13 +1012,15 @@ def scraper_pointdeau(nom: str = "Point d'Eau") -> list[dict]:
 
 def scraper_zone51(nom: str = "Zone51") -> list[dict]:
     """Zone51 (association, Sélestat) : agenda rendu en JavaScript. La liste
-    vient de l'API REST (type 'evenement') ; la page de chaque événement donne
-    la date COMPLÈTE ('Vendredi 11 décembre 2026'), l'heure et l'affiche.
-    Archives sans date future et ateliers écartés."""
+    vient de l'API REST (type 'evenement') ; la page de chaque événement porte
+    une ou plusieurs dates ('Vendredi 18 décembre :', 'Samedi 19 décembre
+    2026 :') avec, dessous, les groupes et leur style sous la forme
+    'RAKOON (electro dub)' -> une ligne par date. Ateliers et archives sans
+    date future écartés."""
     cfg = SOURCES[nom]
     base = cfg.get("api", "https://www.zone51.net/wp-json/wp/v2/evenement")
     data = _get_json(f"{base}?per_page=100")
-    evenements = []
+    evenements, vus = [], set()
     for ev in (data if isinstance(data, list) else []):
         titre = nettoyer_html(((ev.get("title") or {}).get("rendered") or ""))
         lien = ev.get("link") or ""
@@ -1024,28 +1031,56 @@ def scraper_zone51(nom: str = "Zone51") -> list[dict]:
         except Exception:
             continue
         texte = page.get_text("\n", strip=True)
-        m = re.search(r"(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+(\d{1,2})(?:er)?\s+"
-                      r"([a-zéûôàî]+)\s+(\d{4})", texte, re.IGNORECASE)
-        if not m or not (mois := mois_depuis(m.group(3))):
-            continue
-        try:
-            date_ev = date(int(m.group(4)), mois, int(m.group(2)))
-        except ValueError:
-            continue
-        if date_ev < date.today():
-            continue  # la REST renvoie aussi les archives ('SACEM', 2012...)
-        reste = texte[m.end():]
-        mh = re.search(r"(\d{1,2})\s*h\s*(\d{2})?", reste)
-        image = ""
         og = page.find("meta", attrs={"property": "og:image"})
-        if og and str(og.get("content", "")).startswith("http"):
-            image = og["content"]
-        tete, complement = tete_affiche(titre)
-        evenements.append(_evenement(
-            nom, cfg, tete, "", date_ev,
-            f"{mh.group(1)}h{mh.group(2) or '00'}" if mh else "",
-            complement=complement, image=image,
-            lieu=lieu_canonique(texte[:3000], cfg), url_billetterie=lien))
+        image = og["content"] if og and str(og.get("content", "")).startswith("http") else ""
+        lignes = [l.strip() for l in texte.split("\n") if l.strip()]
+        # Sections par date : de chaque ligne-date à la suivante.
+        idx_dates = [k for k, l in enumerate(lignes)
+                     if re.match(r"^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b", l, re.IGNORECASE)
+                     and re.search(r"\d{1,2}(?:er)?\s+[a-zéûôàî]+", l, re.IGNORECASE)]
+        sections = []
+        for n, k in enumerate(idx_dates):
+            m = re.search(r"(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+(\d{1,2})(?:er)?\s+"
+                          r"([a-zéûôàî]+)(?:\s+(\d{4}))?", lignes[k], re.IGNORECASE)
+            if not m or not (mois := mois_depuis(m.group(3))):
+                continue
+            try:
+                an = int(m.group(4)) if m.group(4) else annee_par_defaut(int(m.group(2)), mois)
+                date_ev = date(an, mois, int(m.group(2)))
+            except ValueError:
+                continue
+            fin = idx_dates[n + 1] if n + 1 < len(idx_dates) else len(lignes)
+            sections.append((date_ev, lignes[k:fin]))
+        if not sections:
+            # Page sans section datée lisible : 1re date complète du texte.
+            m = re.search(r"(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+(\d{1,2})(?:er)?\s+"
+                          r"([a-zéûôàî]+)\s+(\d{4})", texte, re.IGNORECASE)
+            if m and (mois := mois_depuis(m.group(3))):
+                try:
+                    sections = [(date(int(m.group(4)), mois, int(m.group(2))), lignes)]
+                except ValueError:
+                    sections = []
+        for date_ev, bloc_lignes in sections:
+            if date_ev < date.today():
+                continue  # la REST renvoie aussi les archives ('SACEM', 2012...)
+            artistes, styles, heure = [], [], ""
+            for l in bloc_lignes:
+                ma = re.match(r"^(.{2,60}?)\s*\(([^()]{3,40})\)\s*$", l)
+                if ma and groupe_valide(ma.group(1).strip()):
+                    artistes.append(ma.group(1).strip())   # 'RAKOON (electro dub)'
+                    styles.append(ma.group(2).strip())
+                elif not heure:
+                    mh = re.search(r"\b(\d{1,2})\s*h\s*(\d{2})?\b", l)
+                    if mh:
+                        heure = f"{mh.group(1)}h{mh.group(2) or '00'}"
+            cle = (date_ev.isoformat(), titre.lower())
+            if cle in vus:
+                continue
+            vus.add(cle)
+            evenements.append(_evenement(
+                nom, cfg, titre, " + ".join(artistes), date_ev, heure,
+                genres=", ".join(dict.fromkeys(styles)), image=image,
+                lieu=lieu_canonique(texte[:3000], cfg), url_billetterie=lien))
     return evenements
 
 
@@ -1157,7 +1192,7 @@ def scraper_illiade(nom: str = "Illiade") -> list[dict]:
             titres[i + 1] if i + 1 < len(titres) else None, avant=2, apres=10)
         bloc = " ".join(apres)
         jour, mois = _premiere_date(
-            r"(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+(\d{1,2})(?:er)?\s+([a-zéûôàî]+)", bloc)
+            r"(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+(\d{1,2})(?:er)?\s+([a-zéûôàî]+)", bloc)
         if not mois:
             continue
         mh = re.search(r"(\d{1,2})\s*h\s*(\d{2})", bloc)
@@ -1260,10 +1295,13 @@ def scraper_pmc(nom: str = "PMC Strasbourg") -> list[dict]:
 
 
 def scraper_grenze(nom: str = "La Grenze") -> list[dict]:
-    """La Grenze (Strasbourg) : tout est sur la page d'accueil, sans page détail.
-    Blocs 'Samedi 12 décembre / 20h30-23h59 / Concert / Gratos / Titre / desc'.
-    Seule la catégorie 'Concert' est retenue (le filtre du site ne change pas
-    l'URL, on filtre donc côté parseur)."""
+    """La Grenze (Strasbourg) : tout est sur la page d'accueil, sans page détail
+    ni lien sortant. Le DOM répète la page (liste + popups) : d'où les doublons,
+    on dédoublonne donc par (date, titre). Blocs 'Samedi 12 décembre /
+    18h-20h / Concert / Gratos? / Titre / desc' — la ligne de tarif ('Gratos',
+    'Carte blanche') est optionnelle, le titre est repéré dans les popups
+    ('<h2>Vendredi 18 décembre - Titre</h2>'). Seule la catégorie 'Concert'
+    est retenue (le filtre du site ne change pas l'URL)."""
     cfg = SOURCES[nom]
     soup = BeautifulSoup(http_get(cfg["url"]), "html.parser")
     texte = soup.get_text("\n", strip=True)
@@ -1271,6 +1309,23 @@ def scraper_grenze(nom: str = "La Grenze") -> list[dict]:
     if i >= 0:
         texte = texte[i:]
     lignes = [l.strip() for l in texte.split("\n") if l.strip()]
+    # Popups '<h2>Vendredi 18 décembre - Titre</h2>' : titres exacts (et date
+    # du popup, qui peut porter deux jours 'Samedi 12 / Dimanche 13').
+    titres_popup = {}
+    for h in soup.find_all(["h2", "h3"]):
+        t = h.get_text(" ", strip=True)
+        avant, sep, apres = t.partition(" - ")
+        if not sep:
+            continue
+        for m in re.finditer(r"(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+(\d{1,2})\s+"
+                             r"([a-zéûôàî]+)", avant, re.IGNORECASE):
+            mois = mois_depuis(m.group(3))
+            if mois:
+                titres_popup.setdefault((mois, int(m.group(2))), [])
+                if apres.strip() not in titres_popup[(mois, int(m.group(2)))]:
+                    titres_popup[(mois, int(m.group(2)))].append(apres.strip())
+    TARIFS = {"gratos", "prix libre", "entrée libre", "carte blanche",
+              "plein tarif", "sur inscription", "sur réservation"}
     cartes, courant = [], None
     for l in lignes:
         m = re.match(r"^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+(\d{1,2})\s+([a-zéûôàî]+)\s*$",
@@ -1283,20 +1338,45 @@ def scraper_grenze(nom: str = "La Grenze") -> list[dict]:
             courant["champs"].append(l)
     if courant:
         cartes.append(courant)
-    evenements = []
+    evenements, vus = [], set()
     for c in cartes:
         if not c["mois"]:
             continue
         champs = c["champs"]
         i_t = next((k for k, ch in enumerate(champs)
                     if re.match(r"^\d{1,2}h(?:\d{2})?(?:\s*-\s*\d{1,2}h(?:\d{2})?)?$", ch)), None)
-        if i_t is None or len(champs) <= i_t + 3 or champs[i_t + 1] != "Concert":
+        if i_t is None or len(champs) <= i_t + 1 or champs[i_t + 1] != "Concert":
             continue
-        tete, complement = tete_affiche(champs[i_t + 3])
+        cle = (c["mois"], c["jour"])
+        # Titre : celui d'un popup de la même date (sinon 1re ligne hors tarif).
+        titre = next((t for t in titres_popup.get(cle, [])
+                      if t in champs[i_t + 2:] or
+                      any(champs[k] == t for k in range(i_t + 2, len(champs)))), "")
+        if not titre:
+            reste = [ch for ch in champs[i_t + 2:] if ch.lower() not in TARIFS]
+            titre = reste[0] if reste else ""
+        if not titre:
+            continue
+        description = " ".join(ch for ch in champs[i_t + 2:] if ch != titre)
+        # Groupes : '... avec Spectr + Lynx IRL + Dakor' ou 'X invite Y au ...'.
+        artistes = titre
+        m_avec = re.split(r"\savec\s+", description, maxsplit=1, flags=re.IGNORECASE)
+        if len(m_avec) == 2 and len(m_avec[0].split()) >= 2 and len(m_avec[1]) <= 90:
+            artistes = m_avec[1].rstrip(".!? ")
+        else:
+            m_inv = re.match(r"(.+?)\s+invite\s+(.+?)\s+(?:au|à la|aux|à)\s+", titre, re.IGNORECASE)
+            if m_inv:
+                artistes = f"{m_inv.group(1)} + {m_inv.group(2)}"
+        tete, _ = tete_affiche(titre)
+        cle_ev = (date(annee_par_defaut(c["jour"], c["mois"]), c["mois"], c["jour"]).isoformat(),
+                  titre.lower())
+        if cle_ev in vus:
+            continue  # la page répète la liste (popups) : pas de doublon
+        vus.add(cle_ev)
         evenements.append(_evenement(
-            nom, cfg, tete, "",
+            nom, cfg, tete, artistes,
             date(annee_par_defaut(c["jour"], c["mois"]), c["mois"], c["jour"]),
-            champs[i_t].split("-")[0], complement=complement))
+            champs[i_t].split("-")[0].strip(), complement=description))
     return evenements
 
 
