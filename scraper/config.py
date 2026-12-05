@@ -35,6 +35,12 @@ MOTS_CLES_CATEGORIE = {
 # ("dark" volontairement absent : "Dark Music" peut être Revolt ou Neon -> choix manuel.)
 PSEUDO_MOTS = {"hip": "Flow", "hop": "Flow", "rnb": "Flow", "rock": "Echo", "groove": "Vibes", "world": "Vibes"}
 
+# Soirées multi-artistes à typer "Festival" alors qu'aucun mot "festival"
+# n'apparaît dans leur titre (le début du titre est retiré avant la
+# séparation des artistes, ex. 'XPRESSION DUB #4 BRAIN DAMAGE...' ->
+# artistes = 'BRAIN DAMAGE X SIR JEAN + ...').
+FESTIVELS_TITRES = ("xpression dub", "x-mas party")
+
 # Sources de scraping : lieu/ville/département fixés par source (mêmes libellés
 # canoniques que Google Agenda), plus fiables que le parsing.
 # "parseur" choisit la fonction de scraping (sources.py) ;
