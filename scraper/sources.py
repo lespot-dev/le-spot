@@ -1,4 +1,5 @@
 """Parseurs des sites de salles. Chaque parseur renvoie une liste d'Événements."""
+import html
 import json
 import re
 import time
@@ -38,6 +39,20 @@ def http_get(url: str, essais: int = 3) -> str:
 def mois_depuis(texte: str):
     """Mois dans un fragment de date, majuscules et point tolérés ('Déc', 'Avril')."""
     return MOIS_FR.get(sans_accents(texte or "").rstrip(".").lower())
+
+
+def nettoyer_html(texte: str) -> str:
+    """Décode les entités HTML ('&rsquo;' -> apostrophe, '&#8211;' -> tiret)
+    et retire les balises. À appliquer avant tout traitement d'un texte brut."""
+    return html.unescape(re.sub(r"<[^>]+>", " ", texte or "")).strip()
+
+
+def heure_normale(heure: str) -> str:
+    """'19h30', '19h', '19:30' -> '19:30' (format attendu par Notion)."""
+    m = re.match(r"^(\d{1,2})\s*h\s*(\d{2})?$", (heure or "").strip())
+    if m:
+        return f"{int(m.group(1)):02d}:{int(m.group(2) or 0):02d}"
+    return heure or ""
 
 
 # ---------- textes voisins ----------
@@ -147,8 +162,15 @@ def _evenement(nom_source: str, cfg: dict, titre: str, artistes_brut: str, date_
                heure: str, categorie: str = "", genres: str = "", statut: str = "",
                complement: str = "", image: str = "", lieu: dict | None = None,
                url_billetterie: str = "", type_ev: str = "") -> dict:
-    """Dictionnaire Événement standard ; Festival si 'festi' dans le titre."""
+    """Dictionnaire Événement standard ; Festival si 'festi' dans le titre.
+    Nettoyage global : entités HTML décodées, heure normalisée ('19h30' ->
+    '19:30'), catégorie déduite des genres/sous-titre si le site n'en donne pas."""
     ou = lieu or {"lieu": cfg["lieu"], "ville": cfg["ville"], "departement": cfg.get("dept", "")}
+    titre, artistes_brut = nettoyer_html(titre), nettoyer_html(artistes_brut)
+    complement = nettoyer_html(complement)
+    heure = heure_normale(heure)
+    if not categorie:
+        categorie = detecter_categorie(f"{genres} {complement}")
     if not type_ev:
         type_ev = "Festival" if "festi" in f"{titre} {artistes_brut}".lower() else "Concert"
     return {
@@ -250,9 +272,10 @@ def scraper_zenith(nom: str) -> list[dict]:
     """Réseau Zénith (Strasbourg, Nancy, Galaxie, Arènes de Metz).
 
     Chaque événement apparaît deux fois (carte puis liste détaillée), fusionnées
-    par (date, titre). La lecture est BORNÉE au bloc du titre : sans cela le
-    statut 'Annulé' d'une carte polluait les suivantes, et tout le Zénith
-    finissait annulé. Layout : type / TITRE / date / Annulé|Reporté|Réserver.
+    par (date, titre). Layout : badge Annulé? + affiche (lien /evenement/<slug>)
+    / type / TITRE / date. Le badge est COLLÉ au lien de sa propre carte : on
+    l'attribue via le slug de ce lien, jamais via une fenêtre de texte qui
+    empiétait sur les cartes voisines (faux 'Annulé' de Disiz & Harry Potter).
     """
     cfg = SOURCES[nom]
     mots = mots_image(cfg)
@@ -262,7 +285,37 @@ def scraper_zenith(nom: str) -> list[dict]:
         r"^(ballet|cin[ée][- ]concert|com[ée]die musicale|concert.*|convention|danse"
         r"|festival|événement|humour|one (?:man|woman) show|salon|spectacle(?: musical)?"
         r"|sport.*|théâtre)$", re.IGNORECASE)
-    STATUTS = {"annulé": "Annulé", "reporté": "Reporté"}
+    # slug -> titre de carte : le lien /evenement/<slug>/ porte l'affiche de la
+    # carte, le titre suit immédiatement.
+    slug_titre = {}
+    for a in soup.find_all("a", href=re.compile(r"/evenement/[^/?#]+/?$")):
+        if not a.find("img"):
+            continue
+        node = a.next_element
+        while node is not None and getattr(node, "name", "") not in ("h2", "h3"):
+            node = node.next_element
+        if node is not None:
+            slug_titre[a["href"].rstrip("/").rsplit("/", 1)[-1]] = node.get_text(" ", strip=True)
+    # Badge 'Annulé'/'Reporté' : dans le lien de la carte (badge avant l'affiche)
+    # ou juste à côté (liste détaillée) -> même slug dans les deux cas.
+    statuts_carte = {}
+    for s in soup.find_all(string=re.compile(r"\b(annul|report)", re.I)):
+        conteneur = s.parent
+        lien = conteneur if getattr(conteneur, "name", "") == "a" else None
+        if lien is None and getattr(conteneur, "name", "") in (None, "span", "strong", "em"):
+            parent = getattr(conteneur, "parent", None)
+            if getattr(parent, "name", "") == "a":
+                lien = parent
+        if lien is None:
+            suivant = s.next_element
+            if getattr(suivant, "name", "") == "a" and "/evenement/" in (suivant.get("href") or ""):
+                lien = suivant
+        if lien is None:
+            continue
+        mot = "Annulé" if "annul" in str(s).lower() else "Reporté"
+        slug = (lien.get("href") or "").rstrip("/").rsplit("/", 1)[-1]
+        if slug in slug_titre:
+            statuts_carte[slug_titre[slug].lower()] = mot
     titres = [t for t in soup.find_all(["h2", "h3"])
               if 0 < len(t.get_text(" ", strip=True)) <= 120]
     collecte = {}
@@ -293,10 +346,10 @@ def scraper_zenith(nom: str) -> list[dict]:
             break
         if date_ev is None:
             continue
-        # Statut et sous-titre : DANS le bloc du titre uniquement.
-        statut = next((STATUTS[l.lower()] for l in apres if l.lower() in STATUTS), "")
+        # Statut : attribué au slug de la carte (voir ci-dessus), pas au voisin.
+        statut = statuts_carte.get(titre.lower(), "")
         complement = next((l for l in apres[idx_date + 1:]
-                           if l.lower() not in STATUTS and l.lower() != "réserver"
+                           if l.lower() not in ("annulé", "reporté", "réserver")
                            and not TYPES.match(l) and len(l) <= 90), "")
         image, lien = _media_avant(t_el, cfg["url"], mots=mots)
         cle = (date_ev.isoformat(), titre.lower())
@@ -604,8 +657,8 @@ def scraper_tanzmatten(nom: str = "Tanzmatten") -> list[dict]:
 
     La rubrique (pop balkanique, chanson, théâtre...) n'existe que sur la fiche
     : on la lit là-bas, avec l'heure. Seuls les événements musicaux sont gardés
-    ('concert' dans la rubrique, ou genre reconnu). Pas d'image : le site n'a
-    que des photos de presse des groupes.
+    ('concert' dans la rubrique, ou genre reconnu). Photos de presse récupérées
+    sur les cartes (l'agenda culturel les affiche aussi).
     """
     cfg = SOURCES[nom]
     soup = BeautifulSoup(http_get(cfg["url"]), "html.parser")
@@ -632,7 +685,7 @@ def scraper_tanzmatten(nom: str = "Tanzmatten") -> list[dict]:
         complement = next((l for l in apres
                            if l != titre and len(l) <= 300
                            and not re.match(r"^(?:lun|mar|mer|jeu|ven|sam|dim)\.?\s+\d", l, re.I)), "")
-        _, lien = _media_avant(t_el, cfg["url"])
+        image, lien = _media_avant(t_el, cfg["url"])
         cle = (date_ev.isoformat(), titre.lower())
         if not lien or cle in vus:
             continue
@@ -644,7 +697,7 @@ def scraper_tanzmatten(nom: str = "Tanzmatten") -> list[dict]:
             continue  # théâtre, cirque, danse, humour... : pas un concert
         evenements.append(_evenement(
             nom, cfg, titre, titre, date_ev, heure, categorie=categorie,
-            genres=genre, complement=complement, url_billetterie=lien))
+            genres=genre, complement=complement, image=image, url_billetterie=lien))
     return evenements
 
 
@@ -724,6 +777,24 @@ def scraper_django(nom: str = "Espace Django") -> list[dict]:
                 return l
         return ""
 
+    def parties_de_carte(lignes_carte, titre):
+        """Lignes qui suivent le titre dans la carte : les premières parties
+        ('La Chica' puis 'Niloha' -> 'La Chica + Niloha')."""
+        parties, titre_vu = [], False
+        for l in lignes_carte:
+            if not titre_vu:
+                titre_vu = l == titre
+                continue
+            if re.match(r"^(lun|mar|mer|jeu|ven|sam|dim)", l, re.I):
+                break  # carte suivante
+            if 0 < len(l) <= 60 and groupe_valide(l) \
+                    and sans_accents(l).lower() != sans_accents(titre).lower() \
+                    and not re.match(r"^(jeune public|à partir de)", l, re.I):
+                parties.append(l)
+            elif parties:
+                break
+        return parties
+
     cartes = {}  # (date, titre) -> (lien, image)
     for a_el in soup.find_all("a", href=re.compile(r"/evenement/", re.IGNORECASE)):
         lignes_carte = [l.strip() for l in a_el.get_text("\n").split("\n") if l.strip()]
@@ -738,9 +809,11 @@ def scraper_django(nom: str = "Espace Django") -> list[dict]:
         except ValueError:
             continue
         img = a_el.find("img")
-        cartes[(d.isoformat(), normaliser(titre_de_carte(lignes_carte)))] = (
+        titre_carte = titre_de_carte(lignes_carte)
+        cartes[(d.isoformat(), normaliser(titre_carte))] = (
             urljoin(cfg["url"], a_el["href"]),
-            _nettoyer_img(img, cfg["url"]) if img is not None else "")
+            _nettoyer_img(img, cfg["url"]) if img is not None else "",
+            parties_de_carte(lignes_carte, titre_carte))
     evenements, vus = [], set()
     for i, ligne in enumerate(lignes):
         if "," in ligne:  # dates multiples ('LUN. 11, MAR. 12 & MER. 13') : ignorées
@@ -765,9 +838,10 @@ def scraper_django(nom: str = "Espace Django") -> list[dict]:
         if cle in vus:
             continue
         vus.add(cle)
-        lien, image = cartes.get((date_ev.isoformat(), normaliser(titre)), ("", ""))
-        evenements.append(_evenement(nom, cfg, titre, titre, date_ev, heure,
-                                     genres=type_ligne, image=image, url_billetterie=lien))
+        lien, image, parties = cartes.get((date_ev.isoformat(), normaliser(titre)), ("", "", []))
+        evenements.append(_evenement(nom, cfg, titre, " + ".join([titre] + parties),
+                                     date_ev, heure, genres=type_ligne, image=image,
+                                     url_billetterie=lien))
     return evenements
 
 
@@ -910,6 +984,14 @@ def scraper_pointdeau(nom: str = "Point d'Eau") -> list[dict]:
             heure = ""
             if details.get("hour") is not None:
                 heure = f"{int(details['hour']):02d}h{int(details.get('minutes') or 0):02d}"
+            if heure in ("", "00h00"):  # horaires parfois absents de l'API : page détail
+                try:
+                    page_pe = BeautifulSoup(http_get(ev.get("url") or ""), "html.parser").get_text(" ", strip=True)
+                    m_h = re.search(r"(\d{1,2})\s*h\s*(\d{2})", page_pe)
+                    if m_h:
+                        heure = f"{m_h.group(1)}h{m_h.group(2)}"
+                except Exception:
+                    pass
             image = (ev.get("image") or {}).get("url") or ""
             genres = ", ".join(c for c in cats if c and c != "Musique")
             evenements.append(_evenement(
@@ -925,33 +1007,45 @@ def scraper_pointdeau(nom: str = "Point d'Eau") -> list[dict]:
 
 def scraper_zone51(nom: str = "Zone51") -> list[dict]:
     """Zone51 (association, Sélestat) : agenda rendu en JavaScript. La liste
-    vient de l'API REST (type 'evenement') ; la date exacte n'y figure pas,
-    elle est lue sur la page de chaque événement (1 requête par événement)."""
+    vient de l'API REST (type 'evenement') ; la page de chaque événement donne
+    la date COMPLÈTE ('Vendredi 11 décembre 2026'), l'heure et l'affiche.
+    Archives sans date future et ateliers écartés."""
     cfg = SOURCES[nom]
     base = cfg.get("api", "https://www.zone51.net/wp-json/wp/v2/evenement")
     data = _get_json(f"{base}?per_page=100")
     evenements = []
     for ev in (data if isinstance(data, list) else []):
-        titre = ((ev.get("title") or {}).get("rendered") or "").strip()
+        titre = nettoyer_html(((ev.get("title") or {}).get("rendered") or ""))
         lien = ev.get("link") or ""
-        if not titre or not lien:
+        if not titre or not lien or "atelier" in titre.lower():
             continue
-        tete, complement = tete_affiche(titre)
         try:
-            page = BeautifulSoup(http_get(lien), "html.parser").get_text(" ", strip=True)
+            page = BeautifulSoup(http_get(lien), "html.parser")
         except Exception:
             continue
-        m = re.search(r"(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s*(\d{1,2})(?:er)?\s+([a-zéûôàî]+)",
-                      page, re.IGNORECASE)
-        mois = mois_depuis(m.group(3)) if m else None
-        if not (m and mois):
+        texte = page.get_text("\n", strip=True)
+        m = re.search(r"(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+(\d{1,2})(?:er)?\s+"
+                      r"([a-zéûôàî]+)\s+(\d{4})", texte, re.IGNORECASE)
+        if not m or not (mois := mois_depuis(m.group(3))):
             continue
-        jour = int(m.group(2))
-        mh = re.search(r"(\d{1,2})h(\d{2})", page[m.start():m.start() + 100])
+        try:
+            date_ev = date(int(m.group(4)), mois, int(m.group(2)))
+        except ValueError:
+            continue
+        if date_ev < date.today():
+            continue  # la REST renvoie aussi les archives ('SACEM', 2012...)
+        reste = texte[m.end():]
+        mh = re.search(r"(\d{1,2})\s*h\s*(\d{2})?", reste)
+        image = ""
+        og = page.find("meta", attrs={"property": "og:image"})
+        if og and str(og.get("content", "")).startswith("http"):
+            image = og["content"]
+        tete, complement = tete_affiche(titre)
         evenements.append(_evenement(
-            nom, cfg, tete, "", date(annee_par_defaut(jour, mois), mois, jour),
-            f"{mh.group(1)}h{mh.group(2)}" if mh else "", complement=complement,
-            url_billetterie=lien))
+            nom, cfg, tete, "", date_ev,
+            f"{mh.group(1)}h{mh.group(2) or '00'}" if mh else "",
+            complement=complement, image=image,
+            lieu=lieu_canonique(texte[:3000], cfg), url_billetterie=lien))
     return evenements
 
 
@@ -964,7 +1058,9 @@ def scraper_marche_off(nom: str = "Marché Off") -> list[dict]:
     data = _get_json(f"{api}?categories={cfg.get('categorie_wp', 222)}&per_page=100&_embed")
     evenements = []
     for ev in (data if isinstance(data, list) else []):
-        brut = ((ev.get("title") or {}).get("rendered") or "").strip()
+        # Entités décodées AVANT la lecture de la date : le titre de l'API
+        # contient '&#8211;' et non '–' (cause de 0 événement détecté).
+        brut = nettoyer_html(((ev.get("title") or {}).get("rendered") or ""))
         m = re.match(r"(\d{1,2})/(\d{1,2})\s*[–—-]\s*(.+)$", brut)
         if not m:
             continue
@@ -999,21 +1095,41 @@ def scraper_colmar(nom: str = "Salle Europe") -> list[dict]:
             if href in vus:
                 continue
             vus.add(href)
+            # Titre : heading qui PORTE le lien, sinon texte du lien ; on
+            # retire une date/heure qui se serait glissée dedans.
             h = a.find(["h2", "h3", "h4"])
+            if h is None and getattr(a.parent, "name", "") in ("h2", "h3", "h4"):
+                h = a.parent
             titre_txt = (h or a).get_text(" ", strip=True)
+            titre_txt = re.sub(r"\b\d{1,2}(?:er)?\s+[a-zéûôàî]+\s*(?:\*\s*)*\s*(?:\d{1,2}\s*h\s*\d{2})?\s*",
+                               " ", titre_txt, flags=re.IGNORECASE).strip()
             if not titre_txt:
                 continue
+            # Date + heure portées par le lien de l'affiche qui précède le titre
+            # ('18 décembre * * * 21h00') ; sinon on retombe sur les textes voisins.
+            date_txt = ""
+            node = a.previous_element
+            while node is not None and not date_txt:
+                nom_el = getattr(node, "name", "")
+                if nom_el in ("h2", "h3", "h4"):
+                    break  # carte précédente atteinte
+                if nom_el == "a":
+                    txt = node.get_text(" ", strip=True)
+                    if re.search(r"\d{1,2}\s+[a-zéûôàî]+", txt, re.IGNORECASE):
+                        date_txt = txt
+                        break
+                node = node.previous_element
             avant, apres = _textes_bornes(a, avant=8, apres=4)
-            bloc = " ".join(reversed(avant)) + " " + a.get_text(" ") + " " + " ".join(apres)
+            bloc = date_txt + " " + " ".join(reversed(avant)) + " " + a.get_text(" ") + " " + " ".join(apres)
             jour, mois = _premiere_date(r"(\d{1,2})(?:er)?\s+([a-zéûôàî]+)", bloc)
             if not mois:
                 continue
-            mh = re.search(r"(\d{1,2})h(\d{2})", bloc)
+            mh = re.search(r"(\d{1,2})\s*h\s*(\d{2})?", bloc)
             tete, complement = tete_affiche(titre_txt)
             image, _ = _media_avant(a, url)
             evenements.append(_evenement(
                 nom, cfg, tete, "", date(annee_par_defaut(jour, mois), mois, jour),
-                f"{mh.group(1)}h{mh.group(2)}" if mh else "",
+                f"{mh.group(1)}h{mh.group(2) or '00'}" if mh else "",
                 categorie=detecter_categorie(label), genres=label,
                 statut="Annulé" if re.search(r"annul", bloc, re.I) else "",
                 complement=complement, image=image, url_billetterie=href))
@@ -1021,34 +1137,45 @@ def scraper_colmar(nom: str = "Salle Europe") -> list[dict]:
 
 
 def scraper_illiade(nom: str = "Illiade") -> list[dict]:
-    """L'Illiade (Illkirch) : page 'Musique' du calendrier, une ancre par
-    événement (/spectacles/<slug>), date 'vendredi 11 décembre' et horaires
-    '20 h 30' dans la carte."""
+    """L'Illiade (Illkirch) : page 'Musique' du calendrier. Pas de lien vers
+    une page détail (les seuls liens sont les filtres de catégories) : les
+    cartes se lisent autour du titre — sous-titre (artiste), 'vendredi 11
+    décembre', '20 h 30', durée, description."""
     cfg = SOURCES[nom]
     soup = BeautifulSoup(http_get(cfg["url"]), "html.parser")
+    titres = [t for t in soup.find_all(["h2", "h3"])
+              if 0 < len(t.get_text(" ", strip=True)) <= 120]
     evenements, vus = [], set()
-    for a in soup.find_all("a", href=re.compile(r"/spectacles/(?!categories)[^/?#]+/?$")):
-        href = urljoin(cfg["url"], a["href"])
-        if href in vus:
+    for i, t_el in enumerate(titres):
+        titre_txt = t_el.get_text(" ", strip=True)
+        cle = normaliser(titre_txt)
+        if not cle or cle in vus:
             continue
-        vus.add(href)
-        h = a.find(["h1", "h2", "h3", "h4"])
-        titre_txt = (h or a).get_text(" ", strip=True)
-        if not titre_txt:
-            continue
-        avant, apres = _textes_bornes(a, avant=6, apres=10)
-        bloc = " ".join(reversed(avant)) + " " + a.get_text(" ") + " " + " ".join(apres)
+        vus.add(cle)
+        _, apres = _textes_bornes(
+            t_el, titres[i - 1] if i else None,
+            titres[i + 1] if i + 1 < len(titres) else None, avant=2, apres=10)
+        bloc = " ".join(apres)
         jour, mois = _premiere_date(
             r"(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+(\d{1,2})(?:er)?\s+([a-zéûôàî]+)", bloc)
         if not mois:
             continue
         mh = re.search(r"(\d{1,2})\s*h\s*(\d{2})", bloc)
+        # Première partie : ligne entre le titre et la date ('Djiben Sextet').
+        artistes = titre_txt
+        for l in apres:
+            if re.match(r"^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)", l, re.I):
+                break
+            if 0 < len(l) <= 60 and l.lower() != titre_txt.lower():
+                artistes = f"{titre_txt} + {l}"
+                break
         tete, complement = tete_affiche(titre_txt)
+        image, _ = _media_avant(t_el, cfg["url"])
         evenements.append(_evenement(
-            nom, cfg, tete, "", date(annee_par_defaut(jour, mois), mois, jour),
+            nom, cfg, tete, artistes, date(annee_par_defaut(jour, mois), mois, jour),
             f"{mh.group(1)}h{mh.group(2)}" if mh else "",
             statut="Annulé" if re.search(r"annul", bloc, re.I) else "",
-            complement=complement, image=_img_avant(a, cfg["url"]), url_billetterie=href))
+            complement=complement, image=image))
     return evenements
 
 
@@ -1068,15 +1195,35 @@ def scraper_z7(nom: str = "Z7 Pratteln") -> list[dict]:
         if not titre_txt:
             continue
         avant, _ = _textes_bornes(a, avant=8, apres=4)
+        # La date 'sam 5. Déc' la plus PROCHE (avant = la plus proche d'abord) :
+        # en parcourant l'ordre chronologique on héritait de la date de la
+        # carte précédente (Death Angel/Queensrÿche sur le même jour).
         jour, mois = _premiere_date(r"(?:lun|mar|mer|jeu|ven|sam|dim)\s*(\d{1,2})\.\s*([a-zéûàôî]+)",
-                                    " ".join(reversed(avant)))
+                                    " ".join(avant))
         if not mois:
             continue
+        # Titre + premières parties : 'Death Angel' + 'Vio-Lence · Xonor'
+        # -> 'Death Angel + Vio-Lence + Xonor'.
+        reste = a.get_text(" ", strip=True)
+        if reste.lower().startswith(titre_txt.lower()):
+            reste = reste[len(titre_txt):].strip(" ·•+")
+        parties = [p.strip() for p in re.split(r"\s*[·•]\s*|\s*\+\s*", reste) if p.strip()]
+        image = _img_avant(a, cfg["url"])
+        if not image:  # visuel du groupe sur la page de l'événement
+            time.sleep(0.2)
+            try:
+                fiche = http_get(href)
+                m_og = (re.search(r'property=["\']og:image["\'][^>]+content=["\']([^"\']+)', fiche)
+                        or re.search(r'content=["\']([^"\']+)["\'][^>]+property=["\']og:image', fiche))
+                if m_og:
+                    image = m_og.group(1)
+            except Exception:
+                pass
         tete, complement = tete_affiche(titre_txt)
         evenements.append(_evenement(
-            nom, cfg, tete, a.get_text(" ", strip=True),
+            nom, cfg, tete, " + ".join([titre_txt] + parties),
             date(annee_par_defaut(jour, mois), mois, jour), "",
-            complement=complement, image=_img_avant(a, cfg["url"]), url_billetterie=href))
+            complement=complement, image=image, url_billetterie=href))
     return evenements
 
 
@@ -1141,7 +1288,8 @@ def scraper_grenze(nom: str = "La Grenze") -> list[dict]:
         if not c["mois"]:
             continue
         champs = c["champs"]
-        i_t = next((k for k, ch in enumerate(champs) if re.match(r"^\d{1,2}h\d{2}", ch)), None)
+        i_t = next((k for k, ch in enumerate(champs)
+                    if re.match(r"^\d{1,2}h(?:\d{2})?(?:\s*-\s*\d{1,2}h(?:\d{2})?)?$", ch)), None)
         if i_t is None or len(champs) <= i_t + 3 or champs[i_t + 1] != "Concert":
             continue
         tete, complement = tete_affiche(champs[i_t + 3])
