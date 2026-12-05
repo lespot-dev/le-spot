@@ -25,8 +25,9 @@ RENOMMAGES = {
     "Ville / Pays": "🟢 Ville / Pays",
     "Département / Pays": "🟢 Département / Pays",
     "Source": "🟢 Source",
-    "Lien source": "🟢 Lien événement",
-    "🟢 Lien source": "🟢 Lien événement",
+    "Lien source": "🟢 Billetterie",
+    "🟢 Lien source": "🟢 Billetterie",
+    "🟢 Lien événement": "🟢 Billetterie",
     "Lien agenda": "🟢 Lien Google Agenda",
     "🟢 Lien agenda": "🟢 Lien Google Agenda",
     "Commentaires / Notes": "🔵 Commentaires / Notes",
@@ -97,8 +98,13 @@ class Notion:
                 patch[f"🟢 Groupe {g}"] = {"rich_text": {}}
             if f"🔵 Lien Deezer {g}" not in existantes:
                 patch[f"🔵 Lien Deezer {g}"] = {"url": {}}
-        if not any(k in existantes for k in ("🟢 Lien événement", "Lien source", "🟢 Lien source")):
-            patch["🟢 Lien événement"] = {"url": {}}
+        if not any(k in existantes for k in ("🟢 Billetterie", "🟢 Lien événement",
+                                             "Lien source", "🟢 Lien source")):
+            patch["🟢 Billetterie"] = {"url": {}}
+        if "🟢 Prix" not in existantes:
+            patch["🟢 Prix"] = {"rich_text": {}}
+        if "🟢 Description" not in existantes:
+            patch["🟢 Description"] = {"rich_text": {}}
         # On ne crée que si aucun ancien nom ne va le créer via un renommage
         # (sinon doublon de nom -> erreur 400).
         if "🔵 Image / visuel" not in existantes and "Image / visuel" not in existantes:
@@ -154,7 +160,7 @@ class Notion:
                     "lieu_norm": normaliser(self._texte(props.get("🟢 Lieu / Salle"))),
                     "empreinte": empreinte_artistes(titre),
                     "lien_agenda": (props.get("🟢 Lien Google Agenda") or {}).get("url") or "",
-                    "url": (props.get("🟢 Lien événement") or {}).get("url") or self._texte(props.get("🟢 Lien événement")),
+                    "url": ((props.get("🟢 Billetterie") or props.get("🟢 Lien événement")) or {}).get("url") or "",
                     "image": (props.get("🔵 Image / visuel") or {}).get("url") or "",
                     "validation": self._select(props.get("🔵 Validation")),
                     "source": self._select(props.get("🟢 Source")),
@@ -217,7 +223,12 @@ class Notion:
         if ev.get("categorie"):
             proprietes["🟢 Catégorie"] = {"select": {"name": ev["categorie"]}}
         if ev.get("url_billetterie"):
-            proprietes["🟢 Lien événement"] = {"url": ev["url_billetterie"]}
+            proprietes["🟢 Billetterie"] = {"url": ev["url_billetterie"]}
+        if ev.get("prix"):
+            proprietes["🟢 Prix"] = {"rich_text": [{"text": {"content": ev["prix"][:200]}}]}
+        if ev.get("description"):
+            # Limite Notion : 2000 caractères par texte riche.
+            proprietes["🟢 Description"] = {"rich_text": [{"text": {"content": ev["description"][:2000]}}]}
         # Toujours présent : {"select": null} VIDE le champ (format officiel
         # Notion pour nettoyer ; un null nu est refusé, erreur 400). Sans ça,
         # un 'Annulé' périmé (Disiz au Zénith) resterait affiché.
