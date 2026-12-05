@@ -3,6 +3,7 @@ import html
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import requests
@@ -888,9 +889,24 @@ def scraper_molodoi(nom: str = "Molodoï") -> list[dict]:
             continue
         vus.add(cle)
         # Catégorie : mots-clés musicaux dans la catégorie et le résumé du site.
+        # Billetterie/prix : fiche événement (ancres type fnac/seetickets/
+        # billetterie, tarifs 'Prévente : 8 €').
+        url_bil, prix = "", ""
+        if url_ev:
+            time.sleep(0.15)
+            try:
+                fiche = BeautifulSoup(http_get(url_ev, essais=1), "html.parser")
+                a_bil = fiche.find("a", href=re.compile(
+                    r"billetterie|billet|fnac|seetickets|shotgun|ticket", re.I))
+                if a_bil and a_bil.get("href"):
+                    url_bil = urljoin(url_ev, a_bil["href"])
+                prix = _prix_fiche(fiche.get_text(" "))
+            except requests.RequestException:
+                pass
         ev = _evenement(nom, cfg, titre, titre, date_ev, heure,
                         categorie=detecter_categorie(f"{categorie} {' '.join(apres)}"),
                         genres=categorie, url_evenement=url_ev,
+                        url_billetterie=url_bil, prix=prix,
                         description=" ".join(apres))
         if "fest" in categorie.lower():
             ev["type"] = "Festival"
@@ -1118,10 +1134,25 @@ def scraper_dominicains(nom: str = "Dominicains") -> list[dict]:
             if cle in vus:
                 continue
             vus.add(cle)
+            # Billetterie : bouton 'JE VEUX MA PLACE !' de la fiche (vers
+            # hub-dha.shop.secutix.com). Pas de tarif affiché sur la fiche.
+            url_bil = ""
+            url_ev = liens.get(normaliser(titre), "")
+            if url_ev:
+                time.sleep(0.15)
+                try:
+                    fiche = BeautifulSoup(http_get(url_ev, essais=1), "html.parser")
+                    a_bil = fiche.find(
+                        "a", string=re.compile(r"JE VEUX MA PLACE", re.IGNORECASE))
+                    if a_bil and a_bil.get("href"):
+                        url_bil = urljoin(url_ev, a_bil["href"])
+                except requests.RequestException:
+                    pass
             evenements.append(_evenement(
                 nom, cfg, titre, titre, date_ev, "",
                 categorie=detecter_categorie(tag), genres=tag,
-                complement=sous_titre, url_evenement=liens.get(normaliser(titre), "")))
+                complement=sous_titre, url_evenement=url_ev,
+                url_billetterie=url_bil))
     return evenements
 
 
@@ -1304,7 +1335,10 @@ def scraper_marche_off(nom: str = "Marché Off") -> list[dict]:
                 break
         evenements.append(_evenement(
             nom, cfg, tete, "", date(annee_par_defaut(jour, mois), mois, jour), "",
-            complement=complement, image=image, url_evenement=ev.get("link") or ""))
+            complement=complement, image=image, url_evenement=ev.get("link") or "",
+            description=re.sub(r"\s+", " ", nettoyer_html(
+                re.sub(r"<[^>]+>", " ", ((ev.get("content") or {}).get("rendered") or "")))
+            ).strip()[:1500]))
     return evenements
 
 
@@ -1470,21 +1504,25 @@ def scraper_z7(nom: str = "Z7 Pratteln") -> list[dict]:
             reste = reste[len(titre_txt):].strip(" ·•+")
         parties = [p.strip() for p in re.split(r"\s*[·•]\s*|\s*\+\s*", reste) if p.strip()]
         image = _img_avant(a, cfg["url"])
-        if not image:  # visuel du groupe sur la page de l'événement
-            time.sleep(0.2)
-            try:
-                fiche = http_get(href)
-                m_og = (re.search(r'property=["\']og:image["\'][^>]+content=["\']([^"\']+)', fiche)
-                        or re.search(r'content=["\']([^"\']+)["\'][^>]+property=["\']og:image', fiche))
-                if m_og:
-                    image = m_og.group(1)
-            except Exception:
-                pass
+        prix = ""
+        # Fiche systématiquement fetchée : visuel du groupe si absent de la
+        # carte, et prix affiché sur la fiche en CHF ('CHF 39.50').
+        try:
+            fiche = http_get(href, essais=1)
+            m_og = (re.search(r'property=["\']og:image["\'][^>]+content=["\']([^"\']+)', fiche)
+                    or re.search(r'content=["\']([^"\']+)["\'][^>]+property=["\']og:image', fiche))
+            if not image and m_og:
+                image = m_og.group(1)
+            m_chf = re.search(r"CHF\s*(\d+(?:[.,]\d{1,2})?)", fiche)
+            if m_chf:
+                prix = f"{m_chf.group(1)} CHF"
+        except Exception:
+            pass
         tete, complement = tete_affiche(titre_txt)
         evenements.append(_evenement(
             nom, cfg, tete, " + ".join([titre_txt] + parties),
             date(annee_par_defaut(jour, mois), mois, jour), "",
-            complement=complement, image=image, url_evenement=href))
+            complement=complement, image=image, url_evenement=href, prix=prix))
     return evenements
 
 
@@ -1512,10 +1550,23 @@ def scraper_pmc(nom: str = "PMC Strasbourg") -> list[dict]:
             r"^Du\s+\d{1,2}/\d{1,2}/\d{2,4}\s+au\s+\d{1,2}/\d{1,2}/\d{2,4}\s*", "", texte)
         tete, complement = tete_affiche(titre_txt)
         img = a.find("img")
+        # Billetterie : ancre 'BILLETTERIE' de la fiche (ticketmaster, GDP...).
+        url_bil = ""
+        if href:
+            time.sleep(0.15)
+            try:
+                fiche = BeautifulSoup(http_get(href, essais=1), "html.parser")
+                a_bil = fiche.find(
+                    "a", string=re.compile(r"billet", re.IGNORECASE)) or fiche.find(
+                    "a", href=re.compile(r"ticketmaster|gdp\.fr|fnac|billetterie", re.IGNORECASE))
+                if a_bil and a_bil.get("href"):
+                    url_bil = urljoin(href, a_bil["href"])
+            except requests.RequestException:
+                pass
         evenements.append(_evenement(
             nom, cfg, tete, "", date(an, mois, jour), "",
             statut="Annulé" if re.search(r"annul", texte, re.I) else "",
-            complement=complement,
+            complement=complement, url_billetterie=url_bil,
             image=_nettoyer_img(img, cfg["url"]) if img else "", url_evenement=href))
     return evenements
 
@@ -1678,17 +1729,23 @@ def collecter_toutes_sources() -> list[dict]:
         "pmc": scraper_pmc, "grenze": scraper_grenze, "chouc": scraper_chouc,
     }
     evenements = []
-    for nom_cfg, cfg in SOURCES.items():
-        parseur = PARSEURS.get(cfg.get("parseur", ""))
-        if not parseur:
-            continue
-        try:
-            trouves = parseur(nom_cfg)
-            print(f"[collecte] {nom_cfg} : {len(trouves)} événement(s).")
-            if not trouves:
-                print(f"           ↳ 0 événement : site changé ou robot bloqué. "
-                      f"Tester : python scraper/main.py --dump \"{nom_cfg}\"")
-            evenements += trouves
-        except Exception as erreur:  # une salle en échec ne bloque pas les autres
-            print(f"[collecte] {nom_cfg} : ÉCHEC ({erreur})")
+    # 6 sources en parallèle (le scraping est de la pure I/O) : la collecte
+    # complète passe de ~13 min séquentielles à ~2-3 min. Au-delà de 6, on
+    # risque des blocages côté sites (et leurs robots.txt).
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        emplois = {}
+        for nom_cfg, cfg in SOURCES.items():
+            parseur = PARSEURS.get(cfg.get("parseur", ""))
+            if parseur:
+                emplois[nom_cfg] = pool.submit(parseur, nom_cfg)
+        for nom_cfg, emploi in emplois.items():
+            try:
+                trouves = emploi.result()
+                print(f"[collecte] {nom_cfg} : {len(trouves)} événement(s).")
+                if not trouves:
+                    print(f"           ↳ 0 événement : site changé ou robot bloqué. "
+                          f"Tester : python scraper/main.py --dump \"{nom_cfg}\"")
+                evenements += trouves
+            except Exception as erreur:  # une salle en échec ne bloque pas les autres
+                print(f"[collecte] {nom_cfg} : ÉCHEC ({erreur})")
     return evenements
