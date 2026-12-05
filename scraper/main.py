@@ -19,7 +19,7 @@ def trouver_correspondance(ev: dict, lignes: list[dict]):
     Les lignes Écartées sont incluses : un événement rejeté ne doit pas
     être recréé par le scraping.
     """
-    cle_forte = ev.get("url_billetterie")
+    cle_forte = ev.get("url_evenement")
     empreinte = empreinte_artistes(ev["artistes_brut"])
     premier = premier_artiste(ev)
     for ligne in lignes:
@@ -92,7 +92,8 @@ def main():
         else:
             # Fusion douce : on ne touche pas aux champs déjà validés, on complète.
             if ligne["validation"] != "Écarté":
-                champs = {"🟢 Catégorie", "🟢 Source", "🟢 Statut", "🟢 Lien événement"}
+                champs = {"🟢 Catégorie", "🟢 Source", "🟢 Statut", "🟢 Lien événement",
+                          "🟢 Billetterie", "🟢 Prix", "🟢 Description"}
                 if not ligne.get("image"):
                     # Complète l'affiche uniquement si la ligne n'en a pas encore
                     # (jamais d'écrasement d'un visuel choisi à la main).
