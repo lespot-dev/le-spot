@@ -161,16 +161,17 @@ def lieu_canonique(texte: str, defaut: dict) -> dict:
 def _evenement(nom_source: str, cfg: dict, titre: str, artistes_brut: str, date_ev,
                heure: str, categorie: str = "", genres: str = "", statut: str = "",
                complement: str = "", image: str = "", lieu: dict | None = None,
-               url_billetterie: str = "", type_ev: str = "") -> dict:
+               url_billetterie: str = "", type_ev: str = "", prix: str = "",
+               description: str = "") -> dict:
     """Dictionnaire Événement standard ; Festival si 'festi' dans le titre.
     Nettoyage global : entités HTML décodées, heure normalisée ('19h30' ->
-    '19:30'), catégorie déduite des genres/sous-titre si le site n'en donne pas."""
+    '19:30'), catégorie déduite des genres/description si le site n'en donne pas."""
     ou = lieu or {"lieu": cfg["lieu"], "ville": cfg["ville"], "departement": cfg.get("dept", "")}
     titre, artistes_brut = nettoyer_html(titre), nettoyer_html(artistes_brut)
-    complement = nettoyer_html(complement)
+    complement, description = nettoyer_html(complement), nettoyer_html(description)
     heure = heure_normale(heure)
     if not categorie:
-        categorie = detecter_categorie(f"{genres} {complement}")
+        categorie = detecter_categorie(f"{genres} {complement} {description}")
     if not type_ev:
         type_ev = "Festival" if "festi" in f"{titre} {artistes_brut}".lower() else "Concert"
     if type_ev != "Festival" and any(f in titre.lower() for f in FESTIVELS_TITRES):
@@ -191,6 +192,8 @@ def _evenement(nom_source: str, cfg: dict, titre: str, artistes_brut: str, date_
         "image": image,
         "genres": genres,
         "statut_billetterie": statut,
+        "prix": prix,
+        "description": description,
     }
 
 
@@ -775,7 +778,8 @@ def scraper_molodoi(nom: str = "Molodoï") -> list[dict]:
         # Catégorie : mots-clés musicaux dans la catégorie et le résumé du site.
         ev = _evenement(nom, cfg, titre, titre, date_ev, heure,
                         categorie=detecter_categorie(f"{categorie} {' '.join(apres)}"),
-                        genres=categorie, url_billetterie=url_ev)
+                        genres=categorie, url_billetterie=url_ev,
+                        description=" ".join(apres))
         if "fest" in categorie.lower():
             ev["type"] = "Festival"
         evenements.append(ev)
@@ -883,6 +887,8 @@ def scraper_noumatrouff(nom: str = "Noumatrouff") -> list[dict]:
     for url_ev in urls_ev:
         time.sleep(0.3)
         page = BeautifulSoup(http_get(url_ev), "html.parser")
+        for balise in page(["script", "style"]):
+            balise.decompose()  # le JS embarqué polluerait textes et horaires
         titre_balise = page.title.get_text() if page.title else ""
         m = re.search(r"^(.*?)\s*\|\s*(\d{1,2})\s+([a-zéûôà]+)\s+(\d{4})",
                       titre_balise, re.IGNORECASE)
@@ -931,11 +937,17 @@ def scraper_noumatrouff(nom: str = "Noumatrouff") -> list[dict]:
                     if groupe_valide(g)]
         if not artistes:
             continue
+        # Description : texte de la fiche, panneau cookies et titre en moins.
+        brut = texte_page.split("Panneau de gestion des cookies")[0]
+        lignes_desc = [l.strip() for l in brut.split("\n") if l.strip() and l.strip() != titre]
+        description = " ".join(lignes_desc)[:1500]
+        if len(description) < 40:
+            description = ""  # trop court : c'est du navigation, pas une description
         evenements.append(_evenement(
             nom, cfg, titre, " + ".join(artistes), date_ev, heure,
             categorie=detecter_categorie(tags), genres=tags, statut=statut,
             image=meta["content"] if meta and meta.get("content") else "",
-            url_billetterie=url_ev))
+            url_billetterie=url_ev, description=description))
     return evenements
 
 
@@ -1273,12 +1285,15 @@ def scraper_illiade(nom: str = "Illiade") -> list[dict]:
             if p_prof:
                 genre = p_prof.get_text(" ", strip=True)
         image, _ = _media_avant(t_el, cfg["url"])
+        # Description : les longs paragraphes de la carte (date, heure, durée
+        # et nom d'artiste exclus par la longueur).
+        description = " ".join(l for l in apres if len(l) > 80)[:1500]
         evenements.append(_evenement(
             nom, cfg, tete, artistes, date(annee_par_defaut(jour, mois), mois, jour),
             f"{mh.group(1)}h{mh.group(2)}" if mh else "",
             categorie=detecter_categorie(genre), genres=genre,
             statut="Annulé" if re.search(r"annul", bloc, re.I) else "",
-            complement=complement, image=image))
+            complement=complement, image=image, description=description))
     return evenements
 
 
@@ -1442,6 +1457,10 @@ def scraper_grenze(nom: str = "La Grenze") -> list[dict]:
         styles = re.findall(r"\(([^()/]{2,40}?)\s*/\s*[^()]{1,40}?\)",
                             f"{artistes} {description}")
         genres = ", ".join(dict.fromkeys(s.strip() for s in styles))
+        # Prix : lignes de tarif de la case ('Gratos', 'Prix libre', '12€'...).
+        tarifs = [ch for ch in champs[i_t + 2:]
+                  if ch.lower() in TARIFS or re.search(r"\d+\s*[€£]", ch)]
+        prix = ", ".join(dict.fromkeys(tarifs))
         cle_ev = (date(annee_par_defaut(c["jour"], c["mois"]), c["mois"], c["jour"]).isoformat(),
                   titre.lower())
         if cle_ev in vus:
@@ -1450,7 +1469,8 @@ def scraper_grenze(nom: str = "La Grenze") -> list[dict]:
         evenements.append(_evenement(
             nom, cfg, tete, artistes,
             date(annee_par_defaut(c["jour"], c["mois"]), c["mois"], c["jour"]),
-            champs[i_t].split("-")[0].strip(), genres=genres, complement=description))
+            champs[i_t].split("-")[0].strip(), genres=genres, prix=prix,
+            description=description))
     return evenements
 
 
