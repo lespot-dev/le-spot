@@ -97,8 +97,11 @@ def main():
                     # Complète l'affiche uniquement si la ligne n'en a pas encore
                     # (jamais d'écrasement d'un visuel choisi à la main).
                     champs.add("🔵 Image / visuel")
-                notion.mettre_a_jour(ligne["page_id"], ev, champs)
-                mises_a_jour += 1
+                try:
+                    notion.mettre_a_jour(ligne["page_id"], ev, champs)
+                    mises_a_jour += 1
+                except Exception as erreur:  # un refus Notion n'arrête plus la collecte
+                    print(f" [ECHEC] mise à jour {ev['date']} {ev['artistes_brut']} : {erreur}")
             print(f" [doublon {mode}] {ev['artistes_brut']} -> {ligne['titre'] or ligne['page_id']}")
 
     # Lignes Laiterie à venir devenues introuvables sur le site : on signale.
