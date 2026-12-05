@@ -126,6 +126,71 @@ SOURCES = {
         "lieu": "Les Arènes de Metz", "ville": "Metz, France", "dept": "57 – Moselle",
         "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival", "Spectacle musical"],
     },
+    # Sites avec une API JSON dédiée (pas de HTML à décoder) :
+    "Point d'Eau": {
+        "nom": "Point d'Eau", "parseur": "pointdeau",
+        # API du plugin The Events Calendar (WordPress) : dates ISO fiables,
+        # catégories ('Musique'), affiche et billetterie incluses.
+        "url": "https://lepointdeau.com/la-saison-2026-2027/",
+        "api": "https://lepointdeau.com/wp-json/tribe/events/v1/events",
+        "lieu": "Le Point d'Eau", "ville": "Ostwald, France", "dept": "67 – Bas-Rhin",
+    },
+    "Zone51": {
+        "nom": "Zone51", "parseur": "zone51",
+        # Agenda en JavaScript : liste via l'API REST (type 'evenement'),
+        # date exacte lue sur la page de chaque événement.
+        "url": "https://www.zone51.net/agenda/",
+        "api": "https://www.zone51.net/wp-json/wp/v2/evenement",
+        "lieu": "Zone51", "ville": "Sélestat, France", "dept": "67 – Bas-Rhin",
+    },
+    "Marché Off": {
+        "nom": "Marché Off", "parseur": "marche_off",
+        # L'URL 'agenda-complet-2026' change chaque année, pas l'API posts
+        # (catégorie 'Concerts', date dans le titre '23/12 – ...').
+        "url": "https://www.marcheoffstrasbourg.fr/agenda-complet-2026/",
+        "api": "https://www.marcheoffstrasbourg.fr/wp-json/wp/v2/posts",
+        "categorie_wp": 222,
+        "lieu": "Marché Off", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
+    # Sites HTML classiques :
+    "Salle Europe": {
+        "nom": "Salle Europe", "parseur": "colmar",
+        "url": "https://theatre.colmar.fr/programmation",
+        # Filtres Drupal par catégorie musicale : une requête par id.
+        "categories_drupal": {"Blues": 137, "Chanson": 105, "Classique": 138,
+                              "Concert": 108, "Hip-Hop": 139, "Improvisation rock": 152,
+                              "Jazz": 134, "Musique live": 149, "World": 143},
+        "lieu": "Salle Europe", "ville": "Colmar, France", "dept": "68 – Haut-Rhin",
+    },
+    "Illiade": {
+        "nom": "Illiade", "parseur": "illiade",
+        "url": "https://illiade.com/spectacles/categories/musique/",
+        "lieu": "L'Illiade", "ville": "Illkirch-Graffenstaden, France", "dept": "67 – Bas-Rhin",
+    },
+    "Z7 Pratteln": {
+        "nom": "Z7 Pratteln", "parseur": "z7",
+        # Calendrier en bas de la page d'accueil (ancre #event-calendar).
+        "url": "https://z-7.ch/fr/",
+        "lieu": "Z7 Konzertfabrik", "ville": "Pratteln, Suisse", "dept": "Suisse – Bâle-Campagne",
+    },
+    "PMC Strasbourg": {
+        "nom": "PMC Strasbourg", "parseur": "pmc",
+        "url": "https://www.strasbourg-events.com/fr/spectacles-concerts",
+        "lieu": "Palais de la Musique et des Congrès", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
+    "La Grenze": {
+        "nom": "La Grenze", "parseur": "grenze",
+        # Tout est sur la page d'accueil (pas de page détail, le filtre
+        # 'Concerts' ne change pas l'URL) : on filtre côté parseur.
+        "url": "https://www.lagrenze.eu/",
+        "lieu": "La Grenze", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
+    "Choucrouterie": {
+        "nom": "Choucrouterie", "parseur": "chouc",
+        # URL de saison : À METTRE À JOUR CHAQUE ANNÉE ('saison-2026-2027').
+        "url": "https://www.theatredelachouc.com/saison-2026-2027/",
+        "lieu": "Théâtre de la Choucrouterie", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
     # Sites en JavaScript (contenu absent du HTML) : à traiter autrement plus tard.
     # "Péniche Mécanique" (penichemecanique.com), "Nancy Jazz Pulsations",
     # "Schiltigheim" (billetterie.ville-schiltigheim.fr).
@@ -152,6 +217,21 @@ LIEUX_CANONIQUES = {
     "tanzmatten": ("Les Tanzmatten", "Sélestat, France", "67 – Bas-Rhin"),
     "django": ("Espace Django", "Strasbourg, France", "67 – Bas-Rhin"),
     "halle verriere": ("La Halle Verrière", "Stiring-Wendel, France", "57 – Moselle"),
+    "point d'eau": ("Le Point d'Eau", "Ostwald, France", "67 – Bas-Rhin"),
+    "zone51": ("Zone51", "Sélestat, France", "67 – Bas-Rhin"),
+    "zone 51": ("Zone51", "Sélestat, France", "67 – Bas-Rhin"),
+    "salle europe": ("Salle Europe", "Colmar, France", "68 – Haut-Rhin"),
+    "theatre colmar": ("Salle Europe", "Colmar, France", "68 – Haut-Rhin"),
+    "illiade": ("L'Illiade", "Illkirch-Graffenstaden, France", "67 – Bas-Rhin"),
+    "marche off": ("Marché Off", "Strasbourg, France", "67 – Bas-Rhin"),
+    "z7": ("Z7 Konzertfabrik", "Pratteln, Suisse", "Suisse – Bâle-Campagne"),
+    "z-7": ("Z7 Konzertfabrik", "Pratteln, Suisse", "Suisse – Bâle-Campagne"),
+    "pratteln": ("Z7 Konzertfabrik", "Pratteln, Suisse", "Suisse – Bâle-Campagne"),
+    "pmc": ("Palais de la Musique et des Congrès", "Strasbourg, France", "67 – Bas-Rhin"),
+    "palais des congres": ("Palais de la Musique et des Congrès", "Strasbourg, France", "67 – Bas-Rhin"),
+    "parc expo": ("Parc des Expositions", "Strasbourg, France", "67 – Bas-Rhin"),
+    "grenze": ("La Grenze", "Strasbourg, France", "67 – Bas-Rhin"),
+    "choucrouterie": ("Théâtre de la Choucrouterie", "Strasbourg, France", "67 – Bas-Rhin"),
     "dolfus": ("Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
     "eden": ("Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
     "peniche mecanique": ("La Péniche Mécanique", "Strasbourg, France", "67 – Bas-Rhin"),
