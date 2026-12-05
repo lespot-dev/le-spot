@@ -593,7 +593,7 @@ def scraper_eden(nom: str = "Eden Sausheim") -> list[dict]:
     mots = mots_image(cfg)
     soup = BeautifulSoup(http_get(cfg["url"]), "html.parser")
     liens = [a for a in soup.find_all("a", href=True)
-             if (lambda t: "infos" in t and "réserv" in t)(a_el.get_text(" ", strip=True).lower())]
+             if "infos" in (t := a.get_text(" ", strip=True).lower()) and "réserv" in t]
     evenements, vus = [], set()
     for i, a_el in enumerate(liens):
         avant, _ = _textes_bornes(a_el, liens[i - 1] if i else None, None, avant=10, apres=0)
