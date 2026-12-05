@@ -278,6 +278,9 @@ def scraper_zenith(nom: str) -> list[dict]:
     / type / TITRE / date. Le badge est COLLÉ au lien de sa propre carte : on
     l'attribue via le slug de ce lien, jamais via une fenêtre de texte qui
     empiétait sur les cartes voisines (faux 'Annulé' de Disiz & Harry Potter).
+    Statut fiabilisé sur la fiche de chaque événement sans badge : span
+    'bl-he__session-status' ('Annulé', 'Reporté'), présent même quand la
+    liste n'affiche rien (cas Eric Serra).
     """
     cfg = SOURCES[nom]
     mots = mots_image(cfg)
@@ -368,6 +371,22 @@ def scraper_zenith(nom: str) -> list[dict]:
             genres=type_ligne,
             type_ev="Festival" if "festival" in type_ligne.lower() else "",
             statut=statut, complement=complement, image=image, url_billetterie=lien)
+    # Statut fiabilisé : la fiche porte <span class="bl-he__session-status
+    # status">Annulé</span>, même quand la liste n'affiche aucun badge.
+    for ev in collecte.values():
+        if ev["statut_billetterie"] or not ev["url_billetterie"]:
+            continue
+        time.sleep(0.2)
+        try:
+            fiche = BeautifulSoup(http_get(ev["url_billetterie"], essais=1), "html.parser")
+        except requests.RequestException:
+            continue
+        el = fiche.find(class_=re.compile("session-status"))
+        texte = el.get_text(" ", strip=True).lower() if el else ""
+        if "annul" in texte:
+            ev["statut_billetterie"] = "Annulé"
+        elif "report" in texte:
+            ev["statut_billetterie"] = "Reporté"
     return list(collecte.values())
 
 
@@ -883,8 +902,8 @@ def scraper_noumatrouff(nom: str = "Noumatrouff") -> list[dict]:
             continue
         statut = "Annulé" if re.search(r"annul", texte_page, re.IGNORECASE) else ""
         heure = ""
-        # 1) créneau 'GROUPE : 20h20 - 20h50' (1er créneau de la soirée) ;
-        #    'Fermeture des portes' exclu explicitement.
+        # Priorité 1 : créneau 'GROUPE : 20h20 - 20h50', premier de la soirée ;
+        # 'Fermeture des portes' exclu explicitement.
         m_creneau = re.search(
             r"^(?![^\n]*fermeture)[^:\n]{2,60}:\s*(\d{1,2})h(\d{2})",
             texte_page, re.MULTILINE | re.IGNORECASE)
@@ -926,7 +945,8 @@ def scraper_dominicains(nom: str = "Dominicains") -> list[dict]:
     La liste est paginée en JavaScript : ?page=2, ?page=3... (au-delà de la
     dernière page le site répond 500 : fin de liste). Plages 'du ... au ...'
     (expositions, marchés) écartées ; seuls les tags reconnus comme genres
-    donnent une catégorie."""
+    donnent une catégorie. Style lu de préférence dans <div class="genre off">
+    ('JAZZ IMPRESSIONNISTE') de la même carte."""
     cfg = SOURCES[nom]
     pages = [BeautifulSoup(http_get(cfg["url"]), "html.parser")]
     for numero in range(2, 30):
@@ -944,6 +964,14 @@ def scraper_dominicains(nom: str = "Dominicains") -> list[dict]:
             a = h2.find("a", href=True)
             if a:
                 liens[normaliser(h2.get_text(" ", strip=True))] = urljoin(cfg["url"], a["href"])
+        # Style : <div class="genre off">JAZZ IMPRESSIONNISTE</div> de la même
+        # carte (<div class="item spectacle">), plus fiable que la position.
+        genres_carte = {}
+        for h2 in page.find_all("h2"):
+            carte = h2.find_parent(class_=re.compile(r"\bitem\b"))
+            g_el = carte.find(class_=re.compile(r"\bgenre\b")) if carte else None
+            if g_el:
+                genres_carte[normaliser(h2.get_text(" ", strip=True))] = g_el.get_text(" ", strip=True)
         for i, ligne in enumerate(lignes):
             m = re.match(r"^(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+"
                          r"(\d{1,2})\s+([a-zéûôà]+)\s+(\d{4})\s*$", ligne, re.IGNORECASE)
@@ -953,11 +981,14 @@ def scraper_dominicains(nom: str = "Dominicains") -> list[dict]:
                 date_ev = date(int(m.group(3)), mois, int(m.group(1)))
             except ValueError:
                 continue
-            sous_titre, titre, tag = lignes[i - 1], lignes[i - 2], lignes[i - 3]
+            sous_titre, titre = lignes[i - 1], lignes[i - 2]
             if not titre or len(titre) > 120:
                 continue
-            if tag and (len(tag) > 40 or re.search(r"\d", tag) or mois_depuis(tag)):
-                tag = ""  # le tag doit être court, sans chiffre ni mois isolé
+            tag = genres_carte.get(normaliser(titre), "")
+            if not tag:  # sinon ancienne heuristique positionnelle
+                tag = lignes[i - 3]
+                if tag and (len(tag) > 40 or re.search(r"\d", tag) or mois_depuis(tag)):
+                    tag = ""  # le tag doit être court, sans chiffre ni mois isolé
             cle = (date_ev.isoformat(), titre.lower())
             if cle in vus:
                 continue
@@ -1203,7 +1234,8 @@ def scraper_illiade(nom: str = "Illiade") -> list[dict]:
     """L'Illiade (Illkirch) : page 'Musique' du calendrier. Pas de lien vers
     une page détail (les seuls liens sont les filtres de catégories) : les
     cartes se lisent autour du titre — sous-titre (artiste), 'vendredi 11
-    décembre', '20 h 30', durée, description."""
+    décembre', '20 h 30', durée, description. Style lu dans <p class="professeur">
+    ('Folk Blues'), non renseigné pour tous les concerts."""
     cfg = SOURCES[nom]
     soup = BeautifulSoup(http_get(cfg["url"]), "html.parser")
     titres = [t for t in soup.find_all(["h2", "h3"])
@@ -1233,10 +1265,18 @@ def scraper_illiade(nom: str = "Illiade") -> list[dict]:
                 artistes = f"{titre_txt} + {l}"
                 break
         tete, complement = tete_affiche(titre_txt)
+        # Style : <p class="professeur"> de la même carte (<article>).
+        genre = ""
+        article = t_el.find_parent("article")
+        if article:
+            p_prof = article.find("p", class_="professeur")
+            if p_prof:
+                genre = p_prof.get_text(" ", strip=True)
         image, _ = _media_avant(t_el, cfg["url"])
         evenements.append(_evenement(
             nom, cfg, tete, artistes, date(annee_par_defaut(jour, mois), mois, jour),
             f"{mh.group(1)}h{mh.group(2)}" if mh else "",
+            categorie=detecter_categorie(genre), genres=genre,
             statut="Annulé" if re.search(r"annul", bloc, re.I) else "",
             complement=complement, image=image))
     return evenements
@@ -1396,6 +1436,12 @@ def scraper_grenze(nom: str = "La Grenze") -> list[dict]:
             if m_inv:
                 artistes = f"{m_inv.group(1)} + {m_inv.group(2)}"
         tete, _ = tete_affiche(titre)
+        # Styles : parenthèses 'Nom (Style / Ville)' de la case du concert
+        # ('Dakor (Hip Hop / FR)', 'Lynx IRL (Rap Electro / Lille)') -> la
+        # partie avant ' / ' est le style, après c'est la ville/pays.
+        styles = re.findall(r"\(([^()/]{2,40}?)\s*/\s*[^()]{1,40}?\)",
+                            f"{artistes} {description}")
+        genres = ", ".join(dict.fromkeys(s.strip() for s in styles))
         cle_ev = (date(annee_par_defaut(c["jour"], c["mois"]), c["mois"], c["jour"]).isoformat(),
                   titre.lower())
         if cle_ev in vus:
@@ -1404,7 +1450,7 @@ def scraper_grenze(nom: str = "La Grenze") -> list[dict]:
         evenements.append(_evenement(
             nom, cfg, tete, artistes,
             date(annee_par_defaut(c["jour"], c["mois"]), c["mois"], c["jour"]),
-            champs[i_t].split("-")[0].strip(), complement=description))
+            champs[i_t].split("-")[0].strip(), genres=genres, complement=description))
     return evenements
 
 
