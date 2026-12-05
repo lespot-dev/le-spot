@@ -1,4 +1,5 @@
 """Parseurs des sites de salles. Chaque parseur renvoie une liste d'Événements."""
+import json
 import re
 import time
 from datetime import date
@@ -866,6 +867,338 @@ def scraper_dominicains(nom: str = "Dominicains") -> list[dict]:
     return evenements
 
 
+# ---------- sources avec API JSON (pas de HTML à décoder) ----------
+
+def _get_json(url: str):
+    """GET d'une API JSON, mêmes relances que http_get."""
+    return json.loads(http_get(url))
+
+
+def _premiere_date(motif: str, texte: str):
+    """Première date d'un texte dont le mois est connu -> (jour, mois)."""
+    for m in re.finditer(motif, texte, re.IGNORECASE):
+        mois = mois_depuis(m.group(2))
+        if mois:
+            return int(m.group(1)), mois
+    return None, None
+
+
+def scraper_pointdeau(nom: str = "Point d'Eau") -> list[dict]:
+    """API du plugin 'The Events Calendar' : dates ISO, catégories, affiche et
+    billetterie incluses. On garde les événements dont une catégorie contient
+    'Musique' (équivalent du filtre du site)."""
+    cfg = SOURCES[nom]
+    base = cfg.get("api", "https://lepointdeau.com/wp-json/tribe/events/v1/events")
+    evenements, page = [], 1
+    while page <= 10:
+        data = _get_json(f"{base}?per_page=100&page={page}")
+        for ev in data.get("events", []):
+            cats = [c.get("name", "") for c in (ev.get("categories") or [])]
+            if not any("musique" in sans_accents(c).lower() for c in cats):
+                continue
+            details = ev.get("start_date_details") or {}
+            try:
+                jour, mois, an = int(details["day"]), int(details["month"]), int(details["year"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            titre = (ev.get("title") or "").strip()
+            statut = ""
+            m = re.match(r"^[\[(]\s*annul[ée]e?\s*[\])]\s*(.+)$", titre, re.IGNORECASE)
+            if m:
+                statut, titre = "Annulé", m.group(1).strip()
+            tete, complement = tete_affiche(titre)
+            heure = ""
+            if details.get("hour") is not None:
+                heure = f"{int(details['hour']):02d}h{int(details.get('minutes') or 0):02d}"
+            image = (ev.get("image") or {}).get("url") or ""
+            genres = ", ".join(c for c in cats if c and c != "Musique")
+            evenements.append(_evenement(
+                nom, cfg, tete, "", date(an, mois, jour), heure,
+                categorie=detecter_categorie(genres), genres=genres, statut=statut,
+                complement=complement, image=image,
+                url_billetterie=ev.get("website") or ev.get("url") or ""))
+        if page >= int(data.get("total_pages") or 1):
+            break
+        page += 1
+    return evenements
+
+
+def scraper_zone51(nom: str = "Zone51") -> list[dict]:
+    """Zone51 (association, Sélestat) : agenda rendu en JavaScript. La liste
+    vient de l'API REST (type 'evenement') ; la date exacte n'y figure pas,
+    elle est lue sur la page de chaque événement (1 requête par événement)."""
+    cfg = SOURCES[nom]
+    base = cfg.get("api", "https://www.zone51.net/wp-json/wp/v2/evenement")
+    data = _get_json(f"{base}?per_page=100")
+    evenements = []
+    for ev in (data if isinstance(data, list) else []):
+        titre = ((ev.get("title") or {}).get("rendered") or "").strip()
+        lien = ev.get("link") or ""
+        if not titre or not lien:
+            continue
+        tete, complement = tete_affiche(titre)
+        try:
+            page = BeautifulSoup(http_get(lien), "html.parser").get_text(" ", strip=True)
+        except Exception:
+            continue
+        m = re.search(r"(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s*(\d{1,2})(?:er)?\s+([a-zéûôàî]+)",
+                      page, re.IGNORECASE)
+        mois = mois_depuis(m.group(3)) if m else None
+        if not (m and mois):
+            continue
+        jour = int(m.group(2))
+        mh = re.search(r"(\d{1,2})h(\d{2})", page[m.start():m.start() + 100])
+        evenements.append(_evenement(
+            nom, cfg, tete, "", date(annee_par_defaut(jour, mois), mois, jour),
+            f"{mh.group(1)}h{mh.group(2)}" if mh else "", complement=complement,
+            url_billetterie=lien))
+    return evenements
+
+
+def scraper_marche_off(nom: str = "Marché Off") -> list[dict]:
+    """Marché Off (Strasbourg) : posts de la catégorie 'Concerts' (id en
+    config), date dans le titre ('23/12 – Justine chante Noël...').
+    L'API posts ne change pas d'une année sur l'autre, contrairement à l'URL."""
+    cfg = SOURCES[nom]
+    api = cfg.get("api", "https://www.marcheoffstrasbourg.fr/wp-json/wp/v2/posts")
+    data = _get_json(f"{api}?categories={cfg.get('categorie_wp', 222)}&per_page=100&_embed")
+    evenements = []
+    for ev in (data if isinstance(data, list) else []):
+        brut = ((ev.get("title") or {}).get("rendered") or "").strip()
+        m = re.match(r"(\d{1,2})/(\d{1,2})\s*[–—-]\s*(.+)$", brut)
+        if not m:
+            continue
+        jour, mois, titre = int(m.group(1)), int(m.group(2)), m.group(3).strip()
+        tete, complement = tete_affiche(titre)
+        image = ""
+        for media in ((ev.get("_embedded") or {}).get("wp:featuredmedia") or []):
+            image = (media or {}).get("source_url") or ""
+            if image:
+                break
+        evenements.append(_evenement(
+            nom, cfg, tete, "", date(annee_par_defaut(jour, mois), mois, jour), "",
+            complement=complement, image=image, url_billetterie=ev.get("link") or ""))
+    return evenements
+
+
+# ---------- sources HTML classiques (nouvelles) ----------
+
+def scraper_colmar(nom: str = "Salle Europe") -> list[dict]:
+    """Théâtre municipal / Salle Europe (site Drupal). Une requête par catégorie
+    musicale (ids de config, filtre 'date=toutes') ; doublons dédoublonnés par
+    page détail. La date et l'heure sont portées par l'affiche qui précède
+    chaque titre ('18 décembre * * * 21h00')."""
+    cfg = SOURCES[nom]
+    evenements, vus = [], set()
+    for label, cid in (cfg.get("categories_drupal") or {}).items():
+        url = (f"{cfg['url']}?field_categories_target_id={cid}"
+               f"&field_abonnement_target_id=All&date=toutes")
+        soup = BeautifulSoup(http_get(url), "html.parser")
+        for a in soup.find_all("a", href=re.compile(r"/programmation/[^/?#]+$")):
+            href = urljoin(url, a["href"])
+            if href in vus:
+                continue
+            vus.add(href)
+            h = a.find(["h2", "h3", "h4"])
+            titre_txt = (h or a).get_text(" ", strip=True)
+            if not titre_txt:
+                continue
+            avant, apres = _textes_bornes(a, avant=8, apres=4)
+            bloc = " ".join(reversed(avant)) + " " + a.get_text(" ") + " " + " ".join(apres)
+            jour, mois = _premiere_date(r"(\d{1,2})(?:er)?\s+([a-zéûôàî]+)", bloc)
+            if not mois:
+                continue
+            mh = re.search(r"(\d{1,2})h(\d{2})", bloc)
+            tete, complement = tete_affiche(titre_txt)
+            image, _ = _media_avant(a, url)
+            evenements.append(_evenement(
+                nom, cfg, tete, "", date(annee_par_defaut(jour, mois), mois, jour),
+                f"{mh.group(1)}h{mh.group(2)}" if mh else "",
+                categorie=detecter_categorie(label), genres=label,
+                statut="Annulé" if re.search(r"annul", bloc, re.I) else "",
+                complement=complement, image=image, url_billetterie=href))
+    return evenements
+
+
+def scraper_illiade(nom: str = "Illiade") -> list[dict]:
+    """L'Illiade (Illkirch) : page 'Musique' du calendrier, une ancre par
+    événement (/spectacles/<slug>), date 'vendredi 11 décembre' et horaires
+    '20 h 30' dans la carte."""
+    cfg = SOURCES[nom]
+    soup = BeautifulSoup(http_get(cfg["url"]), "html.parser")
+    evenements, vus = [], set()
+    for a in soup.find_all("a", href=re.compile(r"/spectacles/(?!categories)[^/?#]+/?$")):
+        href = urljoin(cfg["url"], a["href"])
+        if href in vus:
+            continue
+        vus.add(href)
+        h = a.find(["h1", "h2", "h3", "h4"])
+        titre_txt = (h or a).get_text(" ", strip=True)
+        if not titre_txt:
+            continue
+        avant, apres = _textes_bornes(a, avant=6, apres=10)
+        bloc = " ".join(reversed(avant)) + " " + a.get_text(" ") + " " + " ".join(apres)
+        jour, mois = _premiere_date(
+            r"(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+(\d{1,2})(?:er)?\s+([a-zéûôàî]+)", bloc)
+        if not mois:
+            continue
+        mh = re.search(r"(\d{1,2})\s*h\s*(\d{2})", bloc)
+        tete, complement = tete_affiche(titre_txt)
+        evenements.append(_evenement(
+            nom, cfg, tete, "", date(annee_par_defaut(jour, mois), mois, jour),
+            f"{mh.group(1)}h{mh.group(2)}" if mh else "",
+            statut="Annulé" if re.search(r"annul", bloc, re.I) else "",
+            complement=complement, image=_img_avant(a, cfg["url"]), url_billetterie=href))
+    return evenements
+
+
+def scraper_z7(nom: str = "Z7 Pratteln") -> list[dict]:
+    """Z7 Konzertfabrik (Pratteln, CH) : calendrier en bas de la page d'accueil,
+    une ancre /fr/event/... par événement, date 'sam 5. Déc' juste avant."""
+    cfg = SOURCES[nom]
+    soup = BeautifulSoup(http_get(cfg["url"]), "html.parser")
+    evenements, vus = [], set()
+    for a in soup.find_all("a", href=re.compile(r"/fr/event/[^/?#]+/?$")):
+        href = urljoin(cfg["url"], a["href"])
+        if href in vus:
+            continue
+        vus.add(href)
+        h = a.find(["h1", "h2", "h3", "h4"])
+        titre_txt = (h or a).get_text(" ", strip=True)
+        if not titre_txt:
+            continue
+        avant, _ = _textes_bornes(a, avant=8, apres=4)
+        jour, mois = _premiere_date(r"(?:lun|mar|mer|jeu|ven|sam|dim)\s*(\d{1,2})\.\s*([a-zéûàôî]+)",
+                                    " ".join(reversed(avant)))
+        if not mois:
+            continue
+        tete, complement = tete_affiche(titre_txt)
+        evenements.append(_evenement(
+            nom, cfg, tete, a.get_text(" ", strip=True),
+            date(annee_par_defaut(jour, mois), mois, jour), "",
+            complement=complement, image=_img_avant(a, cfg["url"]), url_billetterie=href))
+    return evenements
+
+
+def scraper_pmc(nom: str = "PMC Strasbourg") -> list[dict]:
+    """Strasbourg Events (PMC + Parc Expo, site Drupal) : cartes 'Du JJ/MM/AA
+    au JJ/MM/AA ### TITRE ...'. Quelques productions tournent hors les murs :
+    le lieu canonique reste le PMC."""
+    cfg = SOURCES[nom]
+    soup = BeautifulSoup(http_get(cfg["url"]), "html.parser")
+    evenements, vus = [], set()
+    for a in soup.find_all("a", href=re.compile(r"/fr/spectacles-concerts/[^/?#]+$")):
+        href = urljoin(cfg["url"], a["href"])
+        if href in vus:
+            continue
+        vus.add(href)
+        texte = a.get_text(" ", strip=True)
+        md = re.search(r"Du\s+(\d{1,2})/(\d{1,2})/(\d{2,4})", texte)
+        if not md:
+            continue
+        jour, mois, an = int(md.group(1)), int(md.group(2)), int(md.group(3))
+        if an < 100:
+            an += 2000
+        h = a.find(["h2", "h3", "h4"])
+        titre_txt = h.get_text(" ", strip=True) if h else re.sub(
+            r"^Du\s+\d{1,2}/\d{1,2}/\d{2,4}\s+au\s+\d{1,2}/\d{1,2}/\d{2,4}\s*", "", texte)
+        tete, complement = tete_affiche(titre_txt)
+        img = a.find("img")
+        evenements.append(_evenement(
+            nom, cfg, tete, "", date(an, mois, jour), "",
+            statut="Annulé" if re.search(r"annul", texte, re.I) else "",
+            complement=complement,
+            image=_nettoyer_img(img, cfg["url"]) if img else "", url_billetterie=href))
+    return evenements
+
+
+def scraper_grenze(nom: str = "La Grenze") -> list[dict]:
+    """La Grenze (Strasbourg) : tout est sur la page d'accueil, sans page détail.
+    Blocs 'Samedi 12 décembre / 20h30-23h59 / Concert / Gratos / Titre / desc'.
+    Seule la catégorie 'Concert' est retenue (le filtre du site ne change pas
+    l'URL, on filtre donc côté parseur)."""
+    cfg = SOURCES[nom]
+    soup = BeautifulSoup(http_get(cfg["url"]), "html.parser")
+    texte = soup.get_text("\n", strip=True)
+    i = texte.lower().find("calendrier")
+    if i >= 0:
+        texte = texte[i:]
+    lignes = [l.strip() for l in texte.split("\n") if l.strip()]
+    cartes, courant = [], None
+    for l in lignes:
+        m = re.match(r"^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+(\d{1,2})\s+([a-zéûôàî]+)\s*$",
+                     l, re.IGNORECASE)
+        if m:
+            if courant:
+                cartes.append(courant)
+            courant = {"jour": int(m.group(2)), "mois": mois_depuis(m.group(3)), "champs": []}
+        elif courant is not None:
+            courant["champs"].append(l)
+    if courant:
+        cartes.append(courant)
+    evenements = []
+    for c in cartes:
+        if not c["mois"]:
+            continue
+        champs = c["champs"]
+        i_t = next((k for k, ch in enumerate(champs) if re.match(r"^\d{1,2}h\d{2}", ch)), None)
+        if i_t is None or len(champs) <= i_t + 3 or champs[i_t + 1] != "Concert":
+            continue
+        tete, complement = tete_affiche(champs[i_t + 3])
+        evenements.append(_evenement(
+            nom, cfg, tete, "",
+            date(annee_par_defaut(c["jour"], c["mois"]), c["mois"], c["jour"]),
+            champs[i_t].split("-")[0], complement=complement))
+    return evenements
+
+
+def scraper_chouc(nom: str = "Choucrouterie") -> list[dict]:
+    """Théâtre de la Choucrouterie : page saison, cartes 'TITRE' + date en
+    majuscules ('VENDREDI 05 MARS - 20H30', 'LES 21 ET 22 AVRIL - 20H30',
+    'DU 21 AU 23 MAI') + lien Réserver vers la billetterie. On ne garde que
+    les blocs où 'concert' figure dans le titre ou le sous-titre."""
+    cfg = SOURCES[nom]
+    soup = BeautifulSoup(http_get(cfg["url"]), "html.parser")
+    ancres = soup.find_all("a", href=re.compile(
+        r"billetterie\.theatredelachouc\.com/spectacle\?id_spectacle=\d+"))
+    mois_re = "|".join(m.upper() for m in MOIS_FR)
+    evenements, vus = [], set()
+    for a in ancres:
+        lien = a.get("href") or ""
+        if not lien or lien in vus:
+            continue
+        vus.add(lien)
+        # Titre : heading le plus proche avant le lien, sans franchir la carte précédente.
+        titre_node, titre_txt = None, ""
+        node = a.previous_element
+        while node is not None:
+            nom_el = getattr(node, "name", "")
+            if nom_el in ("h1", "h2", "h3", "h4") and node.get_text(strip=True):
+                titre_node, titre_txt = node, node.get_text(" ", strip=True)
+                break
+            if nom_el == "a" and node is not a and "id_spectacle" in (node.get("href") or ""):
+                break
+            node = node.previous_element
+        if not titre_txt:
+            continue
+        avant, _ = _textes_bornes(a, borne_avant=titre_node, avant=12)
+        bloc = sans_accents(" ".join(reversed(avant))).upper()
+        md = re.search(rf"(\d{{1,2}})(?:\s+(?:ET|AU)\s+\d{{1,2}})?\s+({mois_re})"
+                       rf"(?:\s*-\s*(\d{{1,2}})\s*H\s*(\d{{2}}))?", bloc)
+        if not md:
+            continue
+        if "concert" not in f"{titre_txt} {bloc}".lower():
+            continue
+        jour, mois = int(md.group(1)), MOIS_FR[md.group(2).lower()]
+        tete, complement = tete_affiche(re.sub(r"^CONCERT\s*:\s*", "", titre_txt))
+        evenements.append(_evenement(
+            nom, cfg, tete, "", date(annee_par_defaut(jour, mois), mois, jour),
+            f"{md.group(3)}h{md.group(4)}" if md.group(3) else "",
+            statut="Annulé" if "ANNUL" in bloc else "",
+            complement=complement, url_billetterie=lien))
+    return evenements
+
+
 def collecter_toutes_sources() -> list[dict]:
     PARSEURS = {
         "laiterie": scraper_laiterie, "zenith": scraper_zenith,
@@ -874,6 +1207,10 @@ def collecter_toutes_sources() -> list[dict]:
         "eden": scraper_eden, "tanzmatten": scraper_tanzmatten,
         "molodoi": scraper_molodoi, "django": scraper_django,
         "noumatrouff": scraper_noumatrouff, "dominicains": scraper_dominicains,
+        "pointdeau": scraper_pointdeau, "zone51": scraper_zone51,
+        "marche_off": scraper_marche_off, "colmar": scraper_colmar,
+        "illiade": scraper_illiade, "z7": scraper_z7,
+        "pmc": scraper_pmc, "grenze": scraper_grenze, "chouc": scraper_chouc,
     }
     evenements = []
     for nom_cfg, cfg in SOURCES.items():
