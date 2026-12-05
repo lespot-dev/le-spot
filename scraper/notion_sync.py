@@ -25,9 +25,8 @@ RENOMMAGES = {
     "Ville / Pays": "🟢 Ville / Pays",
     "Département / Pays": "🟢 Département / Pays",
     "Source": "🟢 Source",
-    "Lien source": "🟢 Billetterie",
-    "🟢 Lien source": "🟢 Billetterie",
-    "🟢 Lien événement": "🟢 Billetterie",
+    "Lien source": "🟢 Lien événement",
+    "🟢 Lien source": "🟢 Lien événement",
     "Lien agenda": "🟢 Lien Google Agenda",
     "🟢 Lien agenda": "🟢 Lien Google Agenda",
     "Commentaires / Notes": "🔵 Commentaires / Notes",
@@ -98,8 +97,9 @@ class Notion:
                 patch[f"🟢 Groupe {g}"] = {"rich_text": {}}
             if f"🔵 Lien Deezer {g}" not in existantes:
                 patch[f"🔵 Lien Deezer {g}"] = {"url": {}}
-        if not any(k in existantes for k in ("🟢 Billetterie", "🟢 Lien événement",
-                                             "Lien source", "🟢 Lien source")):
+        if not any(k in existantes for k in ("🟢 Lien événement", "Lien source", "🟢 Lien source")):
+            patch["🟢 Lien événement"] = {"url": {}}
+        if "🟢 Billetterie" not in existantes:
             patch["🟢 Billetterie"] = {"url": {}}
         if "🟢 Prix" not in existantes:
             patch["🟢 Prix"] = {"rich_text": {}}
@@ -160,7 +160,7 @@ class Notion:
                     "lieu_norm": normaliser(self._texte(props.get("🟢 Lieu / Salle"))),
                     "empreinte": empreinte_artistes(titre),
                     "lien_agenda": (props.get("🟢 Lien Google Agenda") or {}).get("url") or "",
-                    "url": ((props.get("🟢 Billetterie") or props.get("🟢 Lien événement")) or {}).get("url") or "",
+                    "url": ((props.get("🟢 Lien événement") or props.get("🟢 Billetterie")) or {}).get("url") or "",
                     "image": (props.get("🔵 Image / visuel") or {}).get("url") or "",
                     "validation": self._select(props.get("🔵 Validation")),
                     "source": self._select(props.get("🟢 Source")),
@@ -222,7 +222,12 @@ class Notion:
             proprietes["🔵 Image / visuel"] = {"url": ev["image"]}
         if ev.get("categorie"):
             proprietes["🟢 Catégorie"] = {"select": {"name": ev["categorie"]}}
+        if ev.get("url_evenement"):
+            # Page événement : infos du concert (souvent la page scrapée).
+            proprietes["🟢 Lien événement"] = {"url": ev["url_evenement"]}
         if ev.get("url_billetterie"):
+            # Page d'achat des places, distincte de la page événement
+            # (parfois identiques, généralement différentes).
             proprietes["🟢 Billetterie"] = {"url": ev["url_billetterie"]}
         if ev.get("prix"):
             proprietes["🟢 Prix"] = {"rich_text": [{"text": {"content": ev["prix"][:200]}}]}
