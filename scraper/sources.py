@@ -9,7 +9,7 @@ import requests
 from bs4 import BeautifulSoup, NavigableString
 from urllib.parse import urljoin
 
-from config import LIEUX_CANONIQUES, SOURCES
+from config import FESTIVELS_TITRES, LIEUX_CANONIQUES, SOURCES
 from normalize import detecter_categorie, groupe_valide, normaliser, sans_accents, tete_affiche
 
 MOIS_FR = {
@@ -173,6 +173,8 @@ def _evenement(nom_source: str, cfg: dict, titre: str, artistes_brut: str, date_
         categorie = detecter_categorie(f"{genres} {complement}")
     if not type_ev:
         type_ev = "Festival" if "festi" in f"{titre} {artistes_brut}".lower() else "Concert"
+    if type_ev != "Festival" and any(f in titre.lower() for f in FESTIVELS_TITRES):
+        type_ev = "Festival"  # soirée multi-artistes sans le mot 'festival'
     return {
         "titre": titre,
         "complement": complement,
@@ -847,9 +849,13 @@ def scraper_django(nom: str = "Espace Django") -> list[dict]:
 
 def scraper_noumatrouff(nom: str = "Noumatrouff") -> list[dict]:
     """Agenda en JavaScript : on passe par le sitemap.xml (pages événement).
-    Chaque page : date dans <title> ('TITRE | 22 Mai 2027, Le Noumatrouff',
-    majuscules gérées), affiche en og:image, artistes dans le <h1>, genres en
-    #tags. Catégorie 'Atelier/Formation' écartée."""
+    Chaque page statique donne : date dans <title> ('TITRE | 22 Mai 2027, Le
+    Noumatrouff', majuscules gérées), affiche en og:image, artistes dans le
+    <h1> (ou le titre), horaires parfois dans la description. Heure retenue,
+    par priorité : créneau 'GROUPE : 20h20 - 20h50' -> 'débute à 19h30' ->
+    'Ouverture des portes : 20h' + 30 min (règle affichée par le site).
+    Titres de FESTIVELS_TITRES : type Festival et préfixe retiré des artistes.
+    Catégorie 'Atelier/Formation' écartée."""
     cfg = SOURCES[nom]
     texte = http_get(cfg["url"])  # XML lu par regex : pas de warning, pas de lxml
     urls_ev = [u for u in re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", texte)
@@ -876,11 +882,33 @@ def scraper_noumatrouff(nom: str = "Noumatrouff") -> list[dict]:
         if not titre:
             continue
         statut = "Annulé" if re.search(r"annul", texte_page, re.IGNORECASE) else ""
-        m_heure = re.search(r"\b(\d{1,2})h(\d{2})?\b", texte_page)
-        heure = f"{int(m_heure.group(1)):02d}:{m_heure.group(2) or '00'}" if m_heure else ""
+        heure = ""
+        # 1) créneau 'GROUPE : 20h20 - 20h50' (1er créneau de la soirée) ;
+        #    'Fermeture des portes' exclu explicitement.
+        m_creneau = re.search(
+            r"^(?![^\n]*fermeture)[^:\n]{2,60}:\s*(\d{1,2})h(\d{2})",
+            texte_page, re.MULTILINE | re.IGNORECASE)
+        m_debut = re.search(r"d[ée]but\w*\s+à\s+(\d{1,2})\s*h\s*(\d{2})?",
+                            texte_page, re.IGNORECASE)
+        m_portes = re.search(r"ouverture\s+des\s+portes\s*:?\s*(\d{1,2})\s*h\s*(\d{2})?",
+                             texte_page, re.IGNORECASE)
+        if m_creneau:
+            heure = f"{int(m_creneau.group(1)):02d}:{m_creneau.group(2)}"
+        elif m_debut:
+            heure = f"{int(m_debut.group(1)):02d}:{m_debut.group(2) or '00'}"
+        elif m_portes:
+            # le site affiche : 'concerts débutent 30 minutes plus tard'
+            h, mn = int(m_portes.group(1)), int(m_portes.group(2) or 0) + 30
+            heure = f"{(h + mn // 60) % 24:02d}:{mn % 60:02d}"
         tags = " ".join(re.findall(r"#([\w-]{2,})", texte_page))
         meta = page.find("meta", attrs={"property": "og:image"})
-        artistes = [g for g in (g.strip() for g in re.split(r"\s+\+\s+", titre) if g.strip())
+        titre_artistes = titre
+        for f in FESTIVELS_TITRES:
+            if titre.lower().startswith(f):
+                # 'XPRESSION DUB #4 BRAIN DAMAGE...' -> 'BRAIN DAMAGE...'
+                titre_artistes = titre[len(f):].lstrip(" #:0123456789")
+                break
+        artistes = [g for g in (g.strip() for g in re.split(r"\s+\+\s+", titre_artistes) if g.strip())
                     if groupe_valide(g)]
         if not artistes:
             continue
