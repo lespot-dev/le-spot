@@ -92,11 +92,6 @@ class Notion:
             ]}}
         if "🟢 Département / Pays" not in existantes and "Département / Pays" not in existantes:
             patch["🟢 Département / Pays"] = {"rich_text": {}}
-        for g in range(1, 6):
-            if f"🟢 Groupe {g}" not in existantes:
-                patch[f"🟢 Groupe {g}"] = {"rich_text": {}}
-            if f"🔵 Lien Deezer {g}" not in existantes:
-                patch[f"🔵 Lien Deezer {g}"] = {"url": {}}
         if not any(k in existantes for k in ("🟢 Lien événement", "Lien source", "🟢 Lien source")):
             patch["🟢 Lien événement"] = {"url": {}}
         if "🟢 Billetterie" not in existantes:
@@ -131,16 +126,22 @@ class Notion:
             rep = self.session.patch(f"{API}/databases/{self.db}", json={"properties": patch})
             rep.raise_for_status()
             print("[notion] structure mise à jour (renommages + colonnes).")
-        # google_event_id -> "🟢 Lien Google Agenda" : on supprime l'ancienne
-        # colonne si elle existe (échec non bloquant : à faire à la main sinon).
-        for cle in ("🟢 google_event_id", "google_event_id"):
+        # Colonnes remplacées ou abandonnées : on les supprime automatiquement.
+        # - Groupe 1-5 -> la colonne unique '🟢 Groupes' ('A ; B ; C') ;
+        # - Lien Deezer 1-5 -> les pages artiste seront récupérées par le site
+        #   et l'appli Le Spot via MusicBrainz, sans passer par Notion.
+        # (échec non bloquant : à faire à la main sinon)
+        for cle in ("🟢 Groupe 1", "🟢 Groupe 2", "🟢 Groupe 3", "🟢 Groupe 4", "🟢 Groupe 5",
+                    "🔵 Lien Deezer 1", "🔵 Lien Deezer 2", "🔵 Lien Deezer 3",
+                    "🔵 Lien Deezer 4", "🔵 Lien Deezer 5",
+                    "🟢 google_event_id", "google_event_id"):
             if cle in existantes:
                 try:
                     self.session.patch(
                         f"{API}/databases/{self.db}",
                         json={"properties": {cle: None}},
                     ).raise_for_status()
-                    print(f"[notion] colonne {cle} supprimée (remplacée par 🟢 Lien Google Agenda).")
+                    print(f"[notion] colonne {cle} supprimée (remplacée ou abandonnée).")
                 except requests.RequestException:
                     print(f"[notion] impossible de supprimer {cle} automatiquement (à faire à la main).")
         # Schéma réel APRÈS renommages/créations : les écritures ne ciblent que
@@ -214,6 +215,12 @@ class Notion:
         reponse.raise_for_status()
         return reponse.json()
 
+    def archiver(self, page_id: str):
+        """Met une ligne à la corbeille Notion (récupérable dans 'Corbeille')."""
+        reponse = self.session.patch(f"{API}/pages/{page_id}", json={"archived": True})
+        reponse.raise_for_status()
+        return reponse.json()
+
     # ---------- helpers ----------
     def _proprietes(self, ev: dict) -> dict:
         from normalize import groupe_valide
@@ -240,8 +247,6 @@ class Notion:
         proprietes["🟢 Heure"] = {"rich_text": ([{"text": {"content": heure}}] if heure else [])}
         if ev.get("departement"):
             proprietes["🟢 Département / Pays"] = {"rich_text": [{"text": {"content": ev["departement"]}}]}
-        for i, g in enumerate(groupes, start=1):
-            proprietes[f"🟢 Groupe {i}"] = {"rich_text": [{"text": {"content": g}}]}
         if groupes:
             # Tous les groupes dans UNE colonne, séparés par ' ; '.
             proprietes["🟢 Groupes"] = {"rich_text": [
@@ -278,18 +283,14 @@ class Notion:
                                     re.I)) and not ev.get("statut_billetterie")
         proprietes["🔵 Statut à vérifier"] = ({"select": {"name": "À vérifier"}}
                                                if a_verifier else {"select": None})
-        # Deezer : playlist (festival + année) ou page artiste par groupe.
+        # Deezer : playlist (festival + année) uniquement. Les pages artiste
+        # seront récupérées par le site et l'appli Le Spot via MusicBrainz.
         if ev.get("type") == "Festival":
             url, trouve = lien_deezer("playlist", f"{ev['artistes_brut']} {debut[:4]}")
             proprietes["🔵 Lien Deezer / Playlist"] = {"url": url}
             if not trouve:
                 proprietes["🔵 Commentaires / Notes"] = {"rich_text": [
                     {"text": {"content": "Playlist Deezer à compléter : rien trouvé automatiquement."}}]}
-        else:
-            for i, g in enumerate(groupes, start=1):
-                url, trouve = lien_deezer("artist", g)
-                if trouve:
-                    proprietes[f"🔵 Lien Deezer {i}"] = {"url": url}
         return proprietes
 
     @staticmethod
