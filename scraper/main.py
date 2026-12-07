@@ -1,5 +1,6 @@
 """Orchestration : scraper les sources, dédoublonner contre Notion, écrire les nouveautés."""
 import argparse
+import re
 from datetime import date
 
 from notion_sync import Notion
@@ -93,7 +94,18 @@ def main():
             # Fusion douce : on ne touche pas aux champs déjà validés, on complète.
             if ligne["validation"] != "Écarté":
                 champs = {"🟢 Catégorie", "🟢 Source", "🟢 Statut", "🟢 Lien événement",
-                          "🟢 Billetterie", "🟢 Prix", "🟢 Description"}
+                          "🟢 Billetterie", "🟢 Prix", "🟢 Description",
+                          "🟢 Heure", "🟢 Groupes"}
+                # Rappel 'annulé/report/complet' : 'À vérifier' sauf si la case
+                # vaut déjà 'Traité' ; vidée quand le doute est levé. Ne touche
+                # jamais 🟢 Statut ni 🔵 Validation.
+                doute = re.search(r"annul|cancel|report|complet",
+                                  f"{ev.get('description', '')} {ev.get('complement', '')}", re.I)
+                if doute and not ev.get("statut_billetterie") and ligne.get("a_verifier") != "Traité":
+                    champs.add("🔵 Statut à vérifier")
+                elif ((not doute or ev.get("statut_billetterie"))
+                      and ligne.get("a_verifier") == "À vérifier"):
+                    champs.add("🔵 Statut à vérifier")  # résolu : champ vidé
                 if not ligne.get("image"):
                     # Complète l'affiche uniquement si la ligne n'en a pas encore
                     # (jamais d'écrasement d'un visuel choisi à la main).
