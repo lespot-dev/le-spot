@@ -117,6 +117,16 @@ class Notion:
             patch["🟢 Statut"] = {"select": {"options": [
                 {"name": "Complet"}, {"name": "Annulé"}, {"name": "Vérifier annulation"},
             ]}}
+        if "🟢 Heure" not in existantes:
+            patch["🟢 Heure"] = {"rich_text": {}}  # horaire séparé de la date
+        if "🟢 Groupes" not in existantes:
+            patch["🟢 Groupes"] = {"rich_text": {}}  # 'A ; B ; C' (fléchage Artistes)
+        if "🔵 Statut à vérifier" not in existantes:
+            patch["🔵 Statut à vérifier"] = {"select": {"options": [
+                {"name": "À vérifier"}, {"name": "Traité"},
+            ]}}
+        if "🔵 Lien Deezer / Playlist" not in existantes:
+            patch["🔵 Lien Deezer / Playlist"] = {"url": {}}
         if patch:
             rep = self.session.patch(f"{API}/databases/{self.db}", json={"properties": patch})
             rep.raise_for_status()
@@ -133,6 +143,11 @@ class Notion:
                     print(f"[notion] colonne {cle} supprimée (remplacée par 🟢 Lien Google Agenda).")
                 except requests.RequestException:
                     print(f"[notion] impossible de supprimer {cle} automatiquement (à faire à la main).")
+        # Schéma réel APRÈS renommages/créations : les écritures ne ciblent que
+        # les colonnes qui existent (jamais d'erreur 400 'is not a property').
+        reponse = self.session.get(f"{API}/databases/{self.db}")
+        reponse.raise_for_status()
+        self.colonnes = set((reponse.json().get("properties") or {}).keys())
 
     # ---------- lecture ----------
     def lignes_existantes(self) -> list[dict]:
@@ -164,6 +179,7 @@ class Notion:
                     "image": (props.get("🔵 Image / visuel") or {}).get("url") or "",
                     "validation": self._select(props.get("🔵 Validation")),
                     "source": self._select(props.get("🟢 Source")),
+                    "a_verifier": self._select(props.get("🔵 Statut à vérifier")),
                 })
             if not donnees.get("has_more"):
                 break
@@ -172,7 +188,10 @@ class Notion:
 
     # ---------- écriture ----------
     def creer(self, ev: dict):
-        corps = {"parent": {"database_id": self.db}, "properties": self._proprietes(ev)}
+        props = self._proprietes(ev)
+        if getattr(self, "colonnes", None):
+            props = {k: v for k, v in props.items() if k in self.colonnes}
+        corps = {"parent": {"database_id": self.db}, "properties": props}
         reponse = self.session.post(f"{API}/pages", json=corps)
         if reponse.status_code >= 300:
             raise RuntimeError(f"Notion {reponse.status_code} : {reponse.text}")
@@ -181,7 +200,9 @@ class Notion:
     def mettre_a_jour(self, page_id: str, ev: dict, champs: set[str]):
         """Ne modifie que les champs listés (fusion sans écraser les données validées)."""
         toutes = self._proprietes(ev)
-        corps = {"properties": {k: v for k, v in toutes.items() if k in champs}}
+        colonnes = getattr(self, "colonnes", None)
+        corps = {"properties": {k: v for k, v in toutes.items()
+                                if k in champs and (not colonnes or k in colonnes)}}
         reponse = self.session.patch(f"{API}/pages/{page_id}", json=corps)
         reponse.raise_for_status()
         return reponse.json()
@@ -201,7 +222,8 @@ class Notion:
         # Garde : Notion refuse une heure invalide (400). '19h30', '?'... -> pas d'heure.
         if not re.match(r"^(0[01]\d|2[0-3]):[0-5]\d$", heure):
             heure = ""
-        debut = ev["date"] + (f"T{heure}:00+01:00" if heure else "")
+        # Date SANS heure : l'horaire vit dans la colonne '🟢 Heure'.
+        debut = ev["date"]
         artistes = [g.strip() for g in re.split(r"\s+\+\s+", ev["artistes_brut"]) if g.strip()]
         groupes = [g for g in artistes if groupe_valide(g)][:5]
         proprietes = {
@@ -214,10 +236,16 @@ class Notion:
             "🔵 Validation": {"select": {"name": ev.get("validation", "À vérifier")}},
             "🟢 Source": {"select": {"name": ev.get("source", "")}},
         }
+        # Horaire dans une colonne séparée ('20:30') ; vide -> champ vidé.
+        proprietes["🟢 Heure"] = {"rich_text": ([{"text": {"content": heure}}] if heure else [])}
         if ev.get("departement"):
             proprietes["🟢 Département / Pays"] = {"rich_text": [{"text": {"content": ev["departement"]}}]}
         for i, g in enumerate(groupes, start=1):
             proprietes[f"🟢 Groupe {i}"] = {"rich_text": [{"text": {"content": g}}]}
+        if groupes:
+            # Tous les groupes dans UNE colonne, séparés par ' ; '.
+            proprietes["🟢 Groupes"] = {"rich_text": [
+                {"text": {"content": " ; ".join(groupes)[:2000]}}]}
         if ev.get("image") and str(ev["image"]).startswith(("http://", "https://")):
             proprietes["🔵 Image / visuel"] = {"url": ev["image"]}
         if ev.get("categorie"):
@@ -242,6 +270,14 @@ class Notion:
         if ev.get("complement"):
             # 'Tribute to...', 'OVERTURE feat. ...' : précieux pour la suite.
             proprietes["🔵 Commentaires / Notes"] = {"rich_text": [{"text": {"content": ev["complement"]}}]}
+        # Rappel non bloquant : description/complément parlent d'annulation,
+        # de report ou de complet alors que 🟢 Statut est vide -> 'À vérifier'.
+        # (La fusion ne réécrit jamais une case passée à 'Traité' à la main.)
+        a_verifier = bool(re.search(r"annul|cancel|report|complet",
+                                    f"{ev.get('description', '')} {ev.get('complement', '')}",
+                                    re.I)) and not ev.get("statut_billetterie")
+        proprietes["🔵 Statut à vérifier"] = ({"select": {"name": "À vérifier"}}
+                                               if a_verifier else {"select": None})
         # Deezer : playlist (festival + année) ou page artiste par groupe.
         if ev.get("type") == "Festival":
             url, trouve = lien_deezer("playlist", f"{ev['artistes_brut']} {debut[:4]}")
