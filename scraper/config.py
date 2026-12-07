@@ -158,6 +158,9 @@ SOURCES = {
         "url": "https://www.marcheoffstrasbourg.fr/agenda-complet-2026/",
         "api": "https://www.marcheoffstrasbourg.fr/wp-json/wp/v2/posts",
         "categorie_wp": 222,
+        # Petites annonces locales : le site garde les éditions passées en ligne
+        # ('23/12' sans année) ; au-delà de 4 mois, c'est une ancienne édition.
+        "horizon_max_jours": 120,
         "lieu": "Marché Off", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
     },
     # Sites HTML classiques :
