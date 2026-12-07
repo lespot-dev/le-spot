@@ -8,7 +8,7 @@ from datetime import date
 
 import requests
 from bs4 import BeautifulSoup, NavigableString
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 from config import FESTIVELS_TITRES, LIEUX_CANONIQUES, SOURCES
 from normalize import detecter_categorie, groupe_valide, normaliser, sans_accents, tete_affiche
@@ -230,38 +230,59 @@ def _prix_fiche(texte: str) -> str:
 
 
 _dernier_jina = 0.0
+_domaines_sans_relais: set[str] = set()  # relais tous échoués : on ne réessaie plus
 
 
-def _rendu_jina(url: str) -> str:
-    """HTML d'une page rendue par un vrai navigateur (JavaScript exécuté) via
-    le proxy public r.jina.ai. Dépannage des pages qui répondent 200 mais sans
-    contenu utile pour le robot : mur de consentement, agenda chargé en JS,
-    filtrage des robots. Sans clé : ~20 requêtes/minute, on espace de 3 s."""
+def _rendu_secours(url: str) -> str:
+    """HTML d'une page quand le GET direct est vidé (mur de consentement,
+    agenda en JavaScript, filtrage des robots). Relais publics essayés dans
+    l'ordre : r.jina.ai (rend le JavaScript, ~20 requêtes/min), allorigins et
+    codetabs (HTML brut, autres adresses IP). Chaque tentative est affichée
+    pour diagnostiquer dans le log GitHub."""
+    domaine = re.search(r"https?://([^/]+)/", url)
+    if domaine and domaine.group(1) in _domaines_sans_relais:
+        return ""
     global _dernier_jina
     attente = 3.0 - (time.time() - _dernier_jina)
     if attente > 0:
         time.sleep(attente)
     _dernier_jina = time.time()
-    try:
-        reponse = requests.get(f"https://r.jina.ai/{url}",
-                               headers={"x-return-format": "html"}, timeout=60)
-        if reponse.ok and "<" in reponse.text:
-            return reponse.text
-    except requests.RequestException:
-        pass
+    cible = quote(url, safe="")
+    relais = [
+        ("jina", f"https://r.jina.ai/{url}", {"x-return-format": "html"}),
+        ("allorigins", f"https://api.allorigins.win/raw?url={cible}", {}),
+        ("codetabs", f"https://api.codetabs.com/v1/proxy?quest={cible}", {}),
+    ]
+    for nom, relais_url, entetes in relais:
+        try:
+            reponse = requests.get(relais_url, headers={**HEADERS, **entetes}, timeout=60)
+            if reponse.ok and "<" in reponse.text and len(reponse.text) > 500:
+                print(f" [fetch] {nom} a rendu {url}")
+                return reponse.text
+            print(f" [fetch] {nom} : code {reponse.status_code} pour {url}")
+        except requests.RequestException as erreur:
+            print(f" [fetch] {nom} injoignable pour {url} ({erreur.__class__.__name__})")
+    if domaine:
+        _domaines_sans_relais.add(domaine.group(1))
+        print(f" [fetch] aucun relais n'a réussi pour {domaine.group(1)} : "
+              "les autres pages de ce site ne réessaieront pas les relais.")
     return ""
 
 
-def _get_rendu(url: str, motif: str) -> str:
-    """HTML d'une page : GET direct, puis rendu via r.jina.ai si le contenu
-    direct ne contient pas le motif attendu (page vide, mur, robot)."""
+def _get_rendu(url: str, motif: str = "") -> str:
+    """HTML d'une page : GET direct, puis relais publics si le contenu direct
+    ne contient pas le motif attendu (page vide, mur, robot). Sans motif, le
+    contenu direct n'est jamais suffisant (utilisé par --dump)."""
     try:
         brut = http_get(url, essais=1)
-    except requests.RequestException:
+    except requests.RequestException as erreur:
+        print(f" [fetch] GET direct impossible pour {url} ({erreur.__class__.__name__})")
         brut = ""
-    if brut and re.search(motif, brut):
+    if motif and brut and re.search(motif, brut):
         return brut
-    return _rendu_jina(url) or brut
+    if brut:
+        print(f" [fetch] {url} : contenu direct insuffisant, relais en secours...")
+    return _rendu_secours(url) or brut
 
 
 def _fiches_parallele(urls: list[str], max_workers: int = 6, motif: str = "") -> dict[str, str]:
@@ -521,7 +542,9 @@ def scraper_grillen(nom: str = "Grillen") -> list[dict]:
     (et salle) dans la description."""
     cfg = SOURCES[nom]
     mots = mots_image(cfg)
-    soup = BeautifulSoup(_get_rendu(cfg["url"], r"programmation/"), "html.parser")
+    # Motif : un bouton 'Je réserve' (ou seetickets) n'existe que sur la liste
+    # d'événements réelle ; les liens du menu ne déclenchent pas de secours.
+    soup = BeautifulSoup(_get_rendu(cfg["url"], r"seetickets\.fr|[Jj]e réserve"), "html.parser")
     titres = [t for t in soup.find_all(["h2", "h3"])
               if t.get_text(" ", strip=True) and len(t.get_text(" ", strip=True)) <= 140]
     # Billetteries : ancres seetickets/billetterie rattachées au titre de carte
@@ -1454,7 +1477,8 @@ def scraper_colmar(nom: str = "Salle Europe") -> list[dict]:
     for label, cid in (cfg.get("categories_drupal") or {}).items():
         url = (f"{cfg['url']}?field_categories_target_id={cid}"
                f"&field_abonnement_target_id=All&date=toutes")
-        soup = BeautifulSoup(_get_rendu(url, r"/programmation/"), "html.parser")
+        # Motif : les séparateurs '* * *' des cartes (absents du menu).
+        soup = BeautifulSoup(_get_rendu(url, r"\*\s*\*"), "html.parser")
         for a in soup.find_all("a", href=re.compile(r"/programmation/[^/?#]+$")):
             href = urljoin(url, a["href"])
             if href in vus:
