@@ -62,7 +62,10 @@ def main():
         if cfg is None:
             print(f"[dump] source inconnue : {args.dump} (choix : {', '.join(SOURCES)})")
         else:
-            texte = BeautifulSoup(http_get(cfg["url"]), "html.parser").get_text("\n")
+            from sources import _get_rendu
+            # Motif vide : le contenu direct n'est jamais suffisant -> on voit
+            # dans le log quelle voie (direct/relais) fonctionne pour ce site.
+            texte = BeautifulSoup(_get_rendu(cfg["url"]), "html.parser").get_text("\n")
             print(f"---- DEBUT DUMP {cfg['nom']} ----")
             print(texte[:8000])
             print("---- FIN DUMP ----")
@@ -79,8 +82,19 @@ def main():
     lignes = notion.lignes_existantes()
     print(f"[notion] {len(lignes)} ligne(s) existante(s) chargée(s).")
 
+    # Nettoyage : lignes créées par le robot SANS titre (ancien bug) -> corbeille
+    # Notion (récupérables), sauf si validées ou liées à l'agenda.
+    for ligne in lignes:
+        if (not ligne["titre"].strip() and not ligne["lien_agenda"]
+                and ligne["validation"] not in ("Validé", "Écarté")):
+            notion.archiver(ligne["page_id"])
+            print(f" [nettoyage] ligne sans titre archivée ({ligne['date']}).")
+
     creees, mises_a_jour = 0, 0
     for ev in evenements:
+        if not ev["titre"].strip() and not ev["artistes_brut"].strip():
+            print(f" [ignore] événement sans titre ni artiste ({ev['date']}, {ev['source']}).")
+            continue
         ligne, mode = trouver_correspondance(ev, lignes)
         if ligne is None:
             try:
