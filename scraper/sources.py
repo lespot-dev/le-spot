@@ -1,6 +1,7 @@
 """Parseurs des sites de salles. Chaque parseur renvoie une liste d'Événements."""
 import html
 import json
+import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -248,8 +249,15 @@ def _rendu_secours(url: str) -> str:
         time.sleep(attente)
     _dernier_jina = time.time()
     cible = quote(url, safe="")
+    # r.jina.ai exige une clé gratuite depuis les IP de datacenter (GitHub
+    # Actions) : créer une clé sur jina.ai puis l'ajouter en secret GitHub
+    # 'JINA_API_KEY' (Settings > Secrets and variables > Actions).
+    entetes_jina = {"x-return-format": "html"}
+    cle_jina = os.environ.get("JINA_API_KEY")
+    if cle_jina:
+        entetes_jina["Authorization"] = f"Bearer {cle_jina}"
     relais = [
-        ("jina", f"https://r.jina.ai/{url}", {"x-return-format": "html"}),
+        ("jina", f"https://r.jina.ai/{url}", entetes_jina),
         ("allorigins", f"https://api.allorigins.win/raw?url={cible}", {}),
         ("codetabs", f"https://api.codetabs.com/v1/proxy?quest={cible}", {}),
     ]
@@ -259,6 +267,9 @@ def _rendu_secours(url: str) -> str:
             if reponse.ok and "<" in reponse.text and len(reponse.text) > 500:
                 print(f" [fetch] {nom} a rendu {url}")
                 return reponse.text
+            if nom == "jina" and reponse.status_code == 401:
+                print(" [fetch] astuce : r.jina.ai exige une clé gratuite depuis GitHub "
+                      "(créer sur jina.ai, puis secret GitHub 'JINA_API_KEY').")
             print(f" [fetch] {nom} : code {reponse.status_code} pour {url}")
         except requests.RequestException as erreur:
             print(f" [fetch] {nom} injoignable pour {url} ({erreur.__class__.__name__})")
@@ -278,7 +289,7 @@ def _get_rendu(url: str, motif: str = "") -> str:
     except requests.RequestException as erreur:
         print(f" [fetch] GET direct impossible pour {url} ({erreur.__class__.__name__})")
         brut = ""
-    if motif and brut and re.search(motif, brut):
+    if motif and brut and len(brut) > 2000 and re.search(motif, brut):
         return brut
     if brut:
         print(f" [fetch] {url} : contenu direct insuffisant, relais en secours...")
@@ -542,9 +553,9 @@ def scraper_grillen(nom: str = "Grillen") -> list[dict]:
     (et salle) dans la description."""
     cfg = SOURCES[nom]
     mots = mots_image(cfg)
-    # Motif : un bouton 'Je réserve' (ou seetickets) n'existe que sur la liste
-    # d'événements réelle ; les liens du menu ne déclenchent pas de secours.
-    soup = BeautifulSoup(_get_rendu(cfg["url"], r"seetickets\.fr|[Jj]e réserve"), "html.parser")
+    # Motif : la classe des cartes d'événements (vus en F12) ; le menu ne la
+    # contient pas, donc un contenu vidé déclenche bien le secours.
+    soup = BeautifulSoup(_get_rendu(cfg["url"], r"blockListeEvent|blockListeArtistes"), "html.parser")
     titres = [t for t in soup.find_all(["h2", "h3"])
               if t.get_text(" ", strip=True) and len(t.get_text(" ", strip=True)) <= 140]
     # Billetteries : ancres seetickets/billetterie rattachées au titre de carte
@@ -625,7 +636,8 @@ def scraper_headbang(nom: str = "Headbang") -> list[dict]:
     '+ supports' / 'Salle — Ville (68)', répétées trois fois : dédoublonnées
     par URL. Salle variable : lue sur chaque carte."""
     cfg = SOURCES[nom]
-    soup = BeautifulSoup(_get_rendu(cfg["url"], r"/events/"), "html.parser")
+    # Motif : classes des cartes (F12), absentes de la coquille de l'appli JS.
+    soup = BeautifulSoup(_get_rendu(cfg["url"], r"v-bands"), "html.parser")
     DEPT_FR = {"67": "67 – Bas-Rhin", "68": "68 – Haut-Rhin",
                "57": "57 – Moselle", "54": "54 – Meurthe-et-Moselle"}
     evenements, vus = [], set()
@@ -695,7 +707,9 @@ def scraper_maison_bleue(nom: str = "Maison Bleue") -> list[dict]:
     (ou 'Annulé', 'Gratuit'). Genres exclus configurés dans SOURCES."""
     cfg = SOURCES[nom]
     mots = mots_image(cfg)
-    soup = BeautifulSoup(_get_rendu(cfg["url"], r"mec-"), "html.parser")
+    # Motif : bouton de réservation d'une carte (pas seulement des classes CSS
+    # du thème, présentes même sans événement).
+    soup = BeautifulSoup(_get_rendu(cfg["url"], r"mec-booking-button"), "html.parser")
     exclus = {g.lower() for g in cfg.get("genres_exclus", [])}
     titres = [t for t in soup.find_all(["h3", "h4"])
               if t.get_text(" ", strip=True) and len(t.get_text(" ", strip=True)) <= 140]
@@ -766,7 +780,8 @@ def scraper_halle_verriere(nom: str = "Halle Verrière") -> list[dict]:
     déduite. Lecture bornée à la carte."""
     cfg = SOURCES[nom]
     mots = mots_image(cfg)
-    soup = BeautifulSoup(_get_rendu(cfg["url"], r"/evenement/"), "html.parser")
+    # Motif : classe de genre des cartes (F12), absente du menu.
+    soup = BeautifulSoup(_get_rendu(cfg["url"], r"genreevt"), "html.parser")
     liens = [a for a in soup.find_all("a", href=re.compile(r"/evenement/", re.IGNORECASE))
              if a.get_text(" ", strip=True).lower() == "en savoir plus"]
     evenements, vus = [], set()
@@ -822,7 +837,8 @@ def scraper_eden(nom: str = "Eden Sausheim") -> list[dict]:
     tronqué : on préfère l'attribut alt de l'affiche."""
     cfg = SOURCES[nom]
     mots = mots_image(cfg)
-    soup = BeautifulSoup(_get_rendu(cfg["url"], r"[Ii]nfos"), "html.parser")
+    # Motif : intitulé complet du lien de carte ('Infos & Réservations').
+    soup = BeautifulSoup(_get_rendu(cfg["url"], r"Infos\s*&\s*R[ée]serv"), "html.parser")
     liens = [a for a in soup.find_all("a", href=True)
              if "infos" in (t := a.get_text(" ", strip=True).lower()) and "réserv" in t]
     evenements, vus = [], set()
