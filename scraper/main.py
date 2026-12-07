@@ -1,12 +1,12 @@
 """Orchestration : scraper les sources, dédoublonner contre Notion, écrire les nouveautés."""
 import argparse
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from notion_sync import Notion
 from normalize import empreinte_artistes, noms_artistes, normaliser, similarite
 from sources import collecter_toutes_sources
-from config import SEUIL_SIMILARITE
+from config import SEUIL_SIMILARITE, SOURCES
 
 
 def premier_artiste(ev: dict) -> str:
@@ -53,6 +53,18 @@ def main():
     if passes:
         print(f"[collecte] {len(passes)} événement(s) déjà passé(s) ignoré(s).")
     evenements = [ev for ev in evenements if ev["date"] >= aujourdhui]
+
+    # Horizon de confiance par source ('horizon_max_jours' en config) : les
+    # petits sites locaux listent leurs anciennes éditions sans année, et la
+    # date roule alors sur l'année à venir ('6/12' en 2027...). Au-delà de
+    # l'horizon, c'est une ancienne édition : on écarte.
+    for ev in list(evenements):
+        horizon = (SOURCES.get(ev["source"], {}) or {}).get("horizon_max_jours")
+        if horizon and ev["date"] > (date.today() + timedelta(days=horizon)).isoformat():
+            print(f" [écarté] {ev['date']} {ev['titre'] or ev['artistes_brut']} : "
+                  f"au-delà de l'horizon de {horizon} jours de {ev['source']} "
+                  "(ancienne édition probable).")
+            evenements.remove(ev)
 
     if args.dump:
         from bs4 import BeautifulSoup
