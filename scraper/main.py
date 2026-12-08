@@ -124,9 +124,16 @@ def main():
         else:
             # Fusion douce : on ne touche pas aux champs déjà validés, on complète.
             if ligne["validation"] != "Écarté":
+                # '🟢 Date' est réécrit sans horaire : normalise les anciennes
+                # lignes dont la Date portait encore l'heure (l'horaire vit
+                # dans '🟢 Heure').
                 champs = {"🟢 Catégorie", "🟢 Source", "🟢 Statut", "🟢 Lien événement",
                           "🟢 Billetterie", "🟢 Prix", "🟢 Description",
-                          "🟢 Heure", "🟢 Groupes"}
+                          "🟢 Date", "🟢 Groupes"}
+                if ev.get("heure"):
+                    # On n'écrit l'Heure que si le scraping en a trouvé une :
+                    # jamais de vidage d'une Heure remplie à la main.
+                    champs.add("🟢 Heure")
                 # Rappel 'annulé/report/complet' : 'À vérifier' sauf si la case
                 # vaut déjà 'Traité' ; vidée quand le doute est levé. Ne touche
                 # jamais 🟢 Statut ni 🔵 Validation.
