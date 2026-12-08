@@ -6,14 +6,13 @@ Préfixes de colonnes : 🟢 = géré par les scripts (ne pas modifier dans Noti
 import os
 import re
 import time
-from urllib.parse import quote
 
 import requests
 
 from config import NOTION_VERSION
 
 API = "https://api.notion.com/v1"
-API_DEEZER = "https://api.deezer.com"
+API_DEEZER = "https://api.deezer.com"  # (plus utilisé : colonne Deezer abandonnée)
 
 # Renommage automatique des colonnes existantes (une seule fois, idempotent).
 RENOMMAGES = {
@@ -35,32 +34,27 @@ RENOMMAGES = {
     "Validation": "🔵 Validation",
 }
 
-_dernier_appel_deezer = 0.0
+class SessionLimitee(requests.Session):
+    """Session API Notion avec débit limité (~3 requêtes/seconde en moyenne)
+    et une relance automatique quand l'API répond 429 'Too Many Requests' :
+    le header Retry-After est respecté, puis une seule nouvelle tentative."""
 
-
-def lien_deezer(type_recherche: str, requete: str) -> tuple[str, bool]:
-    """(url, trouve) via l'API publique Deezer, avec limiteur d'appels."""
-    global _dernier_appel_deezer
-    attente = 0.25 - (time.time() - _dernier_appel_deezer)
-    if attente > 0:
-        time.sleep(attente)
-    _dernier_appel_deezer = time.time()
-    try:
-        reponse = requests.get(f"{API_DEEZER}/search/{type_recherche}",
-                               params={"limit": 1, "q": requete}, timeout=10)
-        donnees = reponse.json().get("data") or []
-        if donnees:
-            return donnees[0].get("link") or "", True
-    except (requests.RequestException, ValueError):
-        pass
-    return "https://www.deezer.com/search/" + quote(requete), False
+    def request(self, methode, url, **kwargs):
+        time.sleep(0.35)
+        reponse = super().request(methode, url, **kwargs)
+        if reponse.status_code == 429:
+            attente = int(reponse.headers.get("Retry-After", "2") or 2)
+            print(f"[notion] limite de débit atteinte, nouvelle tentative dans {attente + 1}s...")
+            time.sleep(attente + 1)
+            reponse = super().request(methode, url, **kwargs)
+        return reponse
 
 
 class Notion:
     def __init__(self):
         self.token = os.environ["NOTION_TOKEN"]
         self.db = os.environ["NOTION_DATABASE_ID"]
-        self.session = requests.Session()
+        self.session = SessionLimitee()
         self.session.headers.update({
             "Authorization": f"Bearer {self.token}",
             "Notion-Version": NOTION_VERSION,
@@ -120,8 +114,6 @@ class Notion:
             patch["🔵 Statut à vérifier"] = {"select": {"options": [
                 {"name": "À vérifier"}, {"name": "Traité"},
             ]}}
-        if "🔵 Lien Deezer / Playlist" not in existantes:
-            patch["🔵 Lien Deezer / Playlist"] = {"url": {}}
         if patch:
             rep = self.session.patch(f"{API}/databases/{self.db}", json={"properties": patch})
             rep.raise_for_status()
@@ -134,6 +126,7 @@ class Notion:
         for cle in ("🟢 Groupe 1", "🟢 Groupe 2", "🟢 Groupe 3", "🟢 Groupe 4", "🟢 Groupe 5",
                     "🔵 Lien Deezer 1", "🔵 Lien Deezer 2", "🔵 Lien Deezer 3",
                     "🔵 Lien Deezer 4", "🔵 Lien Deezer 5",
+                    "🔵 Lien Deezer / Playlist",
                     "🟢 google_event_id", "google_event_id"):
             if cle in existantes:
                 try:
@@ -283,14 +276,6 @@ class Notion:
                                     re.I)) and not ev.get("statut_billetterie")
         proprietes["🔵 Statut à vérifier"] = ({"select": {"name": "À vérifier"}}
                                                if a_verifier else {"select": None})
-        # Deezer : playlist (festival + année) uniquement. Les pages artiste
-        # seront récupérées par le site et l'appli Le Spot via MusicBrainz.
-        if ev.get("type") == "Festival":
-            url, trouve = lien_deezer("playlist", f"{ev['artistes_brut']} {debut[:4]}")
-            proprietes["🔵 Lien Deezer / Playlist"] = {"url": url}
-            if not trouve:
-                proprietes["🔵 Commentaires / Notes"] = {"rich_text": [
-                    {"text": {"content": "Playlist Deezer à compléter : rien trouvé automatiquement."}}]}
         return proprietes
 
     @staticmethod
