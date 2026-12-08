@@ -65,6 +65,9 @@ SOURCES = {
     "Maison Bleue": {
         "nom": "Maison Bleue", "parseur": "maison_bleue",
         "url": "https://www.lamaisonbleue-stbg.com/agenda/",
+        # Bouton 'En savoir plus' qui charge la suite du listing en Ajax sans
+        # changer d'URL : le navigateur clique dessus avant de rendre.
+        "cliques": "en savoir plus|load more",
         "lieu": "La Maison Bleue", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
         # genres à ignorer (pas des concerts) :
         "genres_exclus": ["Karaoké", "Spectacle", "Cabaret"],
