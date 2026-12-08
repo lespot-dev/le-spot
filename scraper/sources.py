@@ -293,6 +293,7 @@ def _rendu_playwright(url: str, attente_ms: int = 2500) -> str:
 
 _domaines_sans_relais: set[str] = set()  # secours tous échoués : on ne réessaie plus
 _dernier_relais = 0.0
+_etat_fetch = threading.local()  # par thread : sauter le GET direct (2e essai)
 
 
 def _rendu_secours(url: str) -> str:
@@ -434,6 +435,28 @@ def _statut_fiche(texte: str) -> str:
     return ""
 
 
+def _heure_fiche(texte: str) -> str:
+    """Premier horaire plausible d'une fiche : '20h30', '20:30', '20 h 30',
+    'portes 19h' -> '20:30'. Cherche d'abord près d'un mot-clé (portes,
+    début, concert...), sinon le premier horaire isolé du texte ; ignore les
+    durées ('durée 2h30') et les nombres sans h/':'."""
+    texte = texte.lower()
+    # 1 : horaire annoncé près d'un mot-clé.
+    for m in re.finditer(r"(?:portes?|d[ée]but|concert|spectacle|show)"
+                         r"[^\d\n]{0,25}(\d{1,2})\s*[h:]\s*(\d{2})?\b", texte):
+        h, mn = int(m.group(1)), int(m.group(2) or 0)
+        if h <= 23 and mn <= 59:
+            return heure_normale(f"{h}h{mn:02d}")
+    # 2 : premier horaire isolé du texte (hors durées annoncées).
+    for m in re.finditer(r"\b(\d{1,2})\s*[h:]\s*(\d{2})?\b", texte):
+        if "durée" in texte[max(0, m.start() - 10):m.start()]:
+            continue
+        h, mn = int(m.group(1)), int(m.group(2) or 0)
+        if h <= 23 and mn <= 59:
+            return heure_normale(f"{h}h{mn:02d}")
+    return ""
+
+
 def enrichir_avec_fiches(evenements: list[dict]) -> None:
     """Complète description, visuel, prix, billetterie et statut depuis la
     fiche de chaque événement quand le listing ne les donne pas. Ne touche
@@ -444,7 +467,7 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
               and not any(d in ev["url_evenement"] for d in DOMAINES_BILLETTERIE)
               and (not ev.get("description") or not ev.get("prix")
                    or not ev.get("url_billetterie") or not ev.get("image")
-                   or not ev.get("statut_billetterie"))]
+                   or not ev.get("statut_billetterie") or not ev.get("heure"))]
     if not a_voir:
         return
     print(f"[fiches] complément d'infos pour {len(a_voir)} événement(s)...")
@@ -464,6 +487,8 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
             if meta and meta.get("content"):
                 ev["image"] = urljoin(ev["url_evenement"], meta["content"])
         texte = soup.get_text(" ", strip=True)
+        if not ev.get("heure"):
+            ev["heure"] = _heure_fiche(texte)
         if not ev.get("prix"):
             ev["prix"] = _prix_fiche(texte)
         if not ev.get("statut_billetterie"):
@@ -1406,14 +1431,21 @@ def scraper_dominicains(nom: str = "Dominicains") -> list[dict]:
     donnent une catégorie. Style lu de préférence dans <div class="genre off">
     ('JAZZ IMPRESSIONNISTE') de la même carte."""
     cfg = SOURCES[nom]
-    pages = [BeautifulSoup(http_get(cfg["url"]), "html.parser")]
-    for numero in range(2, 30):
+    # Le site refuse parfois les IP de serveur (timeout TCP) : la page 1 passe
+    # par _get_rendu, qui relance via le navigateur local ou un relais public.
+    # Le motif n'existe pas dans une page vidée, jamais de faux positif.
+    pages = []
+    for numero in range(1, 30):
+        url = cfg["url"] if numero == 1 else f"{cfg['url']}?page={numero}"
         try:
-            pages.append(BeautifulSoup(
-                http_get(f"{cfg['url']}?page={numero}", essais=1), "html.parser"))
-            time.sleep(0.2)
+            page_html = (_get_rendu(url, r"spectacle|concert|agenda") if numero == 1
+                         else http_get(url, essais=1))
         except requests.RequestException:
             break  # 500 = plus de pages
+        if not page_html or len(page_html) < 500:
+            break
+        pages.append(BeautifulSoup(page_html, "html.parser"))
+        time.sleep(0.2)
     evenements, vus = [], set()
     en_attente = []  # (événement, url de fiche) : billetterie lue après
     for index_page, page in enumerate(pages):
