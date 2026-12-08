@@ -167,10 +167,9 @@ SOURCES = {
     "Salle Europe": {
         "nom": "Salle Europe", "parseur": "colmar",
         "url": "https://theatre.colmar.fr/programmation",
-        # Filtres Drupal par catégorie musicale : une requête par id.
-        "categories_drupal": {"Blues": 137, "Chanson": 105, "Classique": 138,
-                              "Concert": 108, "Hip-Hop": 139, "Improvisation rock": 152,
-                              "Jazz": 134, "Musique live": 149, "World": 143},
+        # NB : les filtres par catégorie (field_categories_target_id) ne
+        # renvoient plus rien depuis la refonte du site : on scrape la page
+        # générale (tous les spectacles à venir, tous styles confondus).
         "lieu": "Salle Europe", "ville": "Colmar, France", "dept": "68 – Haut-Rhin",
     },
     "Illiade": {
