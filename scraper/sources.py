@@ -34,12 +34,14 @@ HEADERS = {
 }
 
 
-def http_get(url: str, essais: int = 3) -> str:
-    """GET avec relances (1s, 2s) : un timeout isolé ne tue plus la source."""
+def http_get(url: str, essais: int = 2) -> str:
+    """GET avec relance (1s) : un timeout isolé ne tue plus la source.
+    Timeout court : 30 s sur chaque fiche injoignable faisaient durer
+    l'enrichissement des 300+ fiches plus de 10 minutes."""
     erreur = None
     for tentative in range(essais):
         try:
-            reponse = requests.get(url, headers=HEADERS, timeout=30)
+            reponse = requests.get(url, headers=HEADERS, timeout=12)
             reponse.raise_for_status()
             return reponse.text
         except requests.RequestException as e:
@@ -193,8 +195,9 @@ def _evenement(nom_source: str, cfg: dict, titre: str, artistes_brut: str, date_
     if not type_ev:
         # 'fest' couvre 'festival', 'festi', 'FEST'... dans le titre OU les artistes.
         type_ev = "Festival" if "fest" in f"{titre} {artistes_brut}".lower() else "Concert"
-    if type_ev != "Festival" and any(f in titre.lower() for f in FESTIVELS_TITRES):
-        type_ev = "Festival"  # soirée multi-artistes sans le mot 'festival'
+    if type_ev != "Festival" and (any(f in titre.lower() for f in FESTIVELS_TITRES)
+                                  or re.search(r"\bfests?\b|\bfestiv", titre, re.I)):
+        type_ev = "Festival"  # 'Rock Your Brain Fest', '... Festival' même abrégé
     return {
         "titre": titre,
         "complement": complement,
@@ -250,7 +253,7 @@ def _boucle_rendu():
             user_agent=HEADERS["User-Agent"], locale="fr-FR",
             viewport={"width": 1366, "height": 900})
         while True:
-            url, attente_ms, futur = _file_rendu.get()
+            url, attente_ms, cliques, futur = _file_rendu.get()
             if url is None:
                 break
             page = contexte.new_page()
@@ -259,6 +262,19 @@ def _boucle_rendu():
                 # Les agendas chargent leurs cartes en Ajax après la page :
                 # on lui laisse un petit délai.
                 page.wait_for_timeout(attente_ms)
+                if cliques:
+                    # Bouton 'En savoir plus' / 'Load more' qui charge la suite
+                    # du listing en Ajax SANS changer d'URL : on clique jusqu'à
+                    # disparition (12 fois au plus, par sécurité).
+                    for _ in range(12):
+                        boutons = page.get_by_text(re.compile(cliques, re.IGNORECASE))
+                        if boutons.count() == 0:
+                            break
+                        try:
+                            boutons.last.click(timeout=3000)
+                            page.wait_for_timeout(1200)
+                        except Exception:
+                            break
                 futur.set_result(page.content())
             except BaseException as erreur:
                 futur.set_exception(erreur)
@@ -270,10 +286,11 @@ _rendu_thread_demarre = False
 _rendu_verrou = threading.Lock()
 
 
-def _rendu_playwright(url: str, attente_ms: int = 2500) -> str:
+def _rendu_playwright(url: str, attente_ms: int = 2500, cliques: str = "") -> str:
     """HTML rendu par le navigateur local ; '' si Playwright est absent
     (ordi perso sans Chromium) ou en échec : les relais prennent alors le
-    relais."""
+    relais. Avec `cliques` (expression régulière), on clique les boutons
+    'En savoir plus' qui chargent la suite du listing en Ajax."""
     global _rendu_thread_demarre
     try:
         import playwright  # noqa: F401
@@ -284,7 +301,7 @@ def _rendu_playwright(url: str, attente_ms: int = 2500) -> str:
             threading.Thread(target=_boucle_rendu, daemon=True).start()
             _rendu_thread_demarre = True
     futur = Future()
-    _file_rendu.put((url, attente_ms, futur))
+    _file_rendu.put((url, attente_ms, cliques, futur))
     try:
         return futur.result(timeout=120)
     except Exception:
@@ -298,7 +315,7 @@ _dernier_relais = 0.0
 _etat_fetch = threading.local()  # par thread : sauter le GET direct (2e essai)
 
 
-def _rendu_secours(url: str) -> str:
+def _rendu_secours(url: str, cliques: str = "") -> str:
     """HTML d'une page quand le GET direct est vidé (mur de consentement,
     agenda en JavaScript, filtrage des robots). Voies essayées dans l'ordre :
     navigateur Chromium local (rend le JavaScript, gratuit, sans service
@@ -309,7 +326,7 @@ def _rendu_secours(url: str) -> str:
     if domaine and domaine.group(1) in _domaines_sans_relais:
         return ""
     # 1 : navigateur local, le seul qui rend le JavaScript.
-    html_nav = _rendu_playwright(url)
+    html_nav = _rendu_playwright(url, cliques=cliques)
     if html_nav and "<" in html_nav and len(html_nav) > 500:
         if domaine:
             # Le GET direct a échoué sur ce domaine : les pages suivantes
@@ -319,6 +336,12 @@ def _rendu_secours(url: str) -> str:
             _echecs_secours[domaine.group(1)] = 0
         print(f" [fetch] navigateur a rendu {url}")
         return html_nav
+    # Diagnostic : le navigateur a échoué (timeout, page blanche) ou a rendu
+    # une page trop courte ; on le dit dans le log avant de passer aux relais.
+    if html_nav:
+        print(f" [fetch] navigateur : rendu trop court pour {url} ({len(html_nav)} car.)")
+    else:
+        print(f" [fetch] navigateur : échec de rendu pour {url}")
     # 2 : relais HTTP publics, HTML brut. Ils débloquent les murs de
     #    consentement, pas les agendas JavaScript.
     global _dernier_relais
@@ -332,7 +355,7 @@ def _rendu_secours(url: str) -> str:
         ("codetabs", f"https://api.codetabs.com/v1/proxy?quest={cible}"),
     ]:
         try:
-            reponse = requests.get(relais_url, headers=HEADERS, timeout=60)
+            reponse = requests.get(relais_url, headers=HEADERS, timeout=25)
             if reponse.ok and "<" in reponse.text and len(reponse.text) > 500:
                 if domaine:
                     _domaines_navigateur.add(domaine.group(1))
@@ -354,15 +377,16 @@ def _rendu_secours(url: str) -> str:
     return ""
 
 
-def _get_rendu(url: str, motif: str = "") -> str:
+def _get_rendu(url: str, motif: str = "", cliques: str = "") -> str:
     """HTML d'une page : GET direct, puis navigateur local / relais publics si
     le contenu direct ne contient pas le motif attendu (page vide, mur,
     robot). Sans motif, le contenu direct n'est jamais suffisant (utilisé par
-    --dump)."""
+    --dump). `cliques` : boutons 'En savoir plus' à cliquer dans le
+    navigateur (listings qui chargent la suite en Ajax)."""
     domaine = re.search(r"https?://([^/]+)/", url)
     if (getattr(_etat_fetch, "sans_direct", False)
             or (domaine and domaine.group(1) in _domaines_navigateur)):
-        return _rendu_secours(url)  # 2e essai ou domaine déjà vu en échec : secours uniquement
+        return _rendu_secours(url, cliques)  # 2e essai ou domaine déjà vu en échec : secours uniquement
     try:
         brut = http_get(url, essais=1)
     except requests.RequestException as erreur:
@@ -372,7 +396,7 @@ def _get_rendu(url: str, motif: str = "") -> str:
         return brut
     if brut:
         print(f" [fetch] {url} : contenu direct insuffisant, relais en secours...")
-    return _rendu_secours(url) or brut
+    return _rendu_secours(url, cliques) or brut
 
 
 def _avec_relais_si_vide(parseur):
@@ -444,9 +468,9 @@ def _statut_fiche(texte: str) -> str:
     """Statut annoncé sur une fiche : 'Annulé', 'Reporté' ou 'Complet'.
     'Complet' n'est retenu qu'à proximité de billets/places, pour éviter les
     faux positifs ('programme complet')."""
-    if re.search(r"annul", texte, re.I):
+    if re.search(r"\bannul[ée]e?s?\b", texte, re.I):
         return "Annulé"
-    if re.search(r"report[ée]", texte, re.I):
+    if re.search(r"\breport[ée]e?s?\b", texte, re.I):
         return "Reporté"
     if re.search(r"((billet|place|ticket|entr[ée]e)s?[^.]{0,60}\bcomplet|\bcomplet\b[^.]{0,60}(billet|place|ticket|entr[ée]e)|[ée]puis[ée]e?|sold out)", texte, re.I):
         return "Complet"
@@ -473,6 +497,84 @@ def _heure_fiche(texte: str) -> str:
         if h <= 23 and mn <= 59:
             return heure_normale(f"{h}h{mn:02d}")
     return ""
+
+
+_genres_wd_cache: dict[str, list[str]] = {}
+_wd_dernier_appel = 0.0
+
+
+def _wd_pause():
+    """Wikidata : max ~1 requête/s, politesse d'usage."""
+    global _wd_dernier_appel
+    attente = 0.7 - (time.time() - _wd_dernier_appel)
+    if attente > 0:
+        time.sleep(attente)
+    _wd_dernier_appel = time.time()
+
+
+def genres_wikidata(artiste: str) -> list[str]:
+    """Genres (styles) d'un artiste via Wikidata, base sous CC0 (domaine
+    public : utilisable commercialement, contrairement aux tags MusicBrainz,
+    sous licence NC). Recherche l'entité au nom de l'artiste puis lit sa
+    propriété P136 'genre' -> libellés français. Cache par nom pour le run,
+    [] en cas d'échec ou d'absence."""
+    cle = artiste.strip().lower()
+    if not cle:
+        return []
+    if cle in _genres_wd_cache:
+        return _genres_wd_cache[cle]
+    _genres_wd_cache[cle] = []
+    try:
+        _wd_pause()
+        recherche = requests.get(
+            "https://www.wikidata.org/w/api.php",
+            params={"action": "wbsearchentities", "search": artiste.strip(),
+                    "language": "fr", "uselang": "fr", "type": "item",
+                    "limit": 3, "format": "json"},
+            headers=HEADERS, timeout=12)
+        recherche.raise_for_status()
+        candidats = [r.get("id") for r in recherche.json().get("search", [])
+                     if r.get("id")]
+        for qid in candidats:
+            _wd_pause()
+            reponse = requests.get(
+                "https://www.wikidata.org/w/api.php",
+                params={"action": "wbgetentities", "ids": qid,
+                        "props": "claims", "format": "json"},
+                headers=HEADERS, timeout=12)
+            reponse.raise_for_status()
+            claims = (reponse.json().get("entities", {}).get(qid, {})
+                      .get("claims", {}).get("P136") or [])
+            qids_genres = []
+            for affirmation in claims:
+                valeur = ((affirmation.get("mainsnak") or {}).get("datavalue")
+                          or {}).get("value") or {}
+                if isinstance(valeur, dict) and valeur.get("id"):
+                    qids_genres.append(valeur["id"])
+            if not qids_genres:
+                continue
+            _wd_pause()
+            etiquettes = requests.get(
+                "https://www.wikidata.org/w/api.php",
+                params={"action": "wbgetentities", "ids": "|".join(qids_genres[:5]),
+                        "props": "labels", "languages": "fr|en", "format": "json"},
+                headers=HEADERS, timeout=12)
+            etiquettes.raise_for_status()
+            genres = []
+            for qid_genre in qids_genres[:5]:
+                for langue in ("fr", "en"):
+                    label = ((etiquettes.json().get("entities", {})
+                              .get(qid_genre, {}).get("labels") or {})
+                             .get(langue, {}) or {}).get("value")
+                    if label:
+                        genres.append(label)
+                        break
+            if genres:
+                _genres_wd_cache[cle] = genres
+                return genres
+    except requests.RequestException:
+        pass  # Wikidata injoignable : on continuera sans
+    return _genres_wd_cache[cle]
 
 
 def enrichir_avec_fiches(evenements: list[dict]) -> None:
@@ -522,6 +624,22 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
             ev["statut_billetterie"] = _statut_fiche(texte)
         if not ev.get("url_billetterie"):
             ev["url_billetterie"] = _liens_billetterie(soup, ev["url_evenement"])
+    # Styles manquants : Wikidata (CC0, utilisable commercialement) en dernier
+    # recours, quand ni le listing ni la fiche n'en donnent. Plafonné à 25
+    # artistes par run (1 requête/s) pour ne pas allonger la collecte.
+    sans_genre = [ev for ev in evenements if not ev.get("genres")]
+    if sans_genre:
+        print(f"[wikidata] styles manquants : recherche pour "
+              f"{min(len(sans_genre), 25)} artiste(s)...")
+        for ev in sans_genre[:25]:
+            tete, _ = tete_affiche(ev["titre"] or ev["artistes_brut"])
+            if not tete:
+                continue
+            genres = genres_wikidata(tete)
+            if genres:
+                ev["genres"] = ", ".join(genres)
+                if not ev.get("categorie"):
+                    ev["categorie"] = detecter_categorie(ev["genres"])
     print("[fiches] compléments terminés.")
 
 
@@ -632,7 +750,23 @@ def scraper_zenith(nom: str) -> list[dict]:
     """
     cfg = SOURCES[nom]
     mots = mots_image(cfg)
-    soup = BeautifulSoup(http_get(cfg["url"]), "html.parser")
+    # Les agendas du réseau sont paginés ('/evenements/page/2/') : on suit les
+    # pages tant qu'elles révèlent de nouveaux événements (sinon 3 seulemnt).
+    htmls, slugs_vus = [], set()
+    for page in range(1, 9):
+        url_page = cfg["url"] if page == 1 else urljoin(cfg["url"], f"page/{page}/")
+        try:
+            html_page = http_get(url_page)
+        except requests.RequestException:
+            break
+        if len(html_page) < 2000:
+            break
+        htmls.append(html_page)
+        slugs = set(re.findall(r"/evenement/[^/?#\s]+", html_page))
+        if not (slugs - slugs_vus):
+            break  # page déjà vue (fin de pagination, boucle du site...)
+        slugs_vus |= slugs
+    soup = BeautifulSoup("".join(htmls), "html.parser")
     types_ret = {t.lower() for t in cfg.get("types", ["Concert"])}
     TYPES = re.compile(
         r"^(ballet|cin[ée][- ]concert|com[ée]die musicale|concert.*|convention|danse"
@@ -782,22 +916,60 @@ def scraper_grillen(nom: str = "Grillen") -> list[dict]:
             if carte is not None:
                 billetteries[urljoin(cfg["url"], carte["href"])] = \
                     urljoin(cfg["url"], a_bil["href"])
-    evenements, vus = [], set()
-    for carte in soup.find_all("a", href=re.compile(r"/programmation/")):
-        h2 = carte.find("h2")
-        if h2 is None:
-            continue
-        if (orga := h2.find("span", class_="orga")) is not None:
-            orga.decompose()  # ' par NEO' retiré du titre
-        titre = h2.get_text(" ", strip=True)
+    # Le DOM réel mélange deux formes de cartes : un lien-affiche ('<a
+    # href=/programmation/slug><img> 09 décembre * * * 18h30</a>') puis un
+    # heading-lien portant titre + organisateur + description + tarif. On
+    # fusionne tout ce qui partage le même href ; la structure 'carte unique'
+    # (tout dans un seul <a>) reste couverte.
+    entrees: dict[str, dict] = {}
+    ordre = []
+    for a in soup.find_all("a", href=re.compile(r"/programmation/")):
+        href = urljoin(cfg["url"], a["href"])
+        entree = entrees.get(href)
+        if entree is None:
+            entree = entrees[href] = {"titre": "", "orga": "", "date": "",
+                                      "infos": "", "corps": "", "genre": "", "img": ""}
+            ordre.append(href)
+        h2 = a.find("h2")
+        if h2 is not None:
+            entree["titre"] = h2.get_text(" ", strip=True)
+            if (orga := h2.find("span", class_="orga")) is not None:
+                entree["orga"] = orga.get_text(" ", strip=True)
+            if not entree["infos"]:
+                # Salle + tarif collés à la fin du heading ('Le GRILLEN 25€
+                # en pré-vente') quand il n'y a pas de div.box_infos.
+                entree["infos"] = entree["titre"]
+        if (infos := a.find("div", class_="box_infos")) is not None \
+                and not entree["infos"]:
+            entree["infos"] = infos.get_text(" ", strip=True)
+        if (corps := a.find("div", class_="box_body")) is not None \
+                and not entree["corps"]:
+            entree["corps"] = corps.get_text(" ", strip=True)[:1000]
+        if (cat_el := a.find("span", class_="cat_item")) is not None \
+                and not entree["genre"]:
+            entree["genre"] = cat_el.get_text(" ", strip=True)
+        # Lien-affiche : il porte la date ('09 décembre * * * 18h30', ou
+        # 'du 09 janvier au 10 janvier') et l'image.
+        txt = a.get_text(" ", strip=True)
+        if not entree["date"] and re.search(r"\d{1,2}(?:er)?\s+[a-zéûôà]+", txt, re.I):
+            entree["date"] = txt
+            if (img := a.find("img")) is not None:
+                entree["img"] = _nettoyer_img(img, cfg["url"])
+    evenements = []
+    for href in ordre:
+        entree = entrees[href]
+        titre = entree["titre"]
+        # Titre : coupé à l'organisateur (' par NEO') qui précède la
+        # description collée dans le même heading.
+        if entree["orga"] and f" {entree['orga']}" in titre:
+            titre = titre.split(f" {entree['orga']}", 1)[0]
+        else:
+            titre = re.sub(r"\s+par\s+[^+]*$", "", titre).strip()
         tete, complement = tete_affiche(titre)
         artistes = [g.strip() for g in re.split(r"\s+\+\s+", tete) if g.strip()]
         if not artistes:
             continue
-        txt_date = ""
-        if (date_el := carte.find("div", class_="box_date_container")) is not None:
-            txt_date = date_el.get_text(" ", strip=True)
-        m = re.search(r"du\s+(\d{1,2})(?:er)?\s+([a-zéûôà]+)", txt_date, re.I)
+        m = re.search(r"(\d{1,2})(?:er)?\s+([a-zéûôà]+)", entree["date"], re.I)
         if not m or not (mois := mois_depuis(m.group(2))):
             continue
         jour = int(m.group(1))
@@ -805,34 +977,18 @@ def scraper_grillen(nom: str = "Grillen") -> list[dict]:
             date_ev = date(annee_par_defaut(jour, mois), mois, jour)
         except ValueError:
             continue
-        txt_infos = ""
-        if (infos := carte.find("div", class_="box_infos")) is not None:
-            txt_infos = infos.get_text(" ", strip=True)
-        m_prix = (re.search(r"regular[^€\d]{0,40}(\d+[.,]\d{1,2})\s*€", txt_infos, re.I)
-                  or re.search(r"normal[^€\d]{0,40}(\d+[.,]\d{1,2})\s*€", txt_infos, re.I)
-                  or re.search(r"(\d+[.,]\d{1,2})\s*€", txt_infos))
-        description = ""
-        if (corps := carte.find("div", class_="box_body")) is not None:
-            description = corps.get_text(" ", strip=True)[:1000]
-        genre = ""
-        if (cat_el := carte.find("span", class_="cat_item")) is not None:
-            genre = cat_el.get_text(" ", strip=True)
-        lieu = None
-        if (lieu_el := carte.find("span", class_="icone-lieu")) is not None:
-            lieu = lieu_canonique(lieu_el.get_text(" ", strip=True), cfg)
-        image = ""
-        if (img := carte.find("img")) is not None:
-            image = _nettoyer_img(img, cfg["url"])
-        href = urljoin(cfg["url"], carte["href"])
-        if href in vus:
-            continue
-        vus.add(href)
+        mh = re.search(r"(\d{1,2})\s*h\s*(\d{2})?", entree["date"])
+        heure = f"{mh.group(1)}h{mh.group(2) or '00'}" if mh else ""
+        m_prix = re.search(r"(\d+(?:[.,]\d{1,2})?)\s*€", entree["infos"])
+        description = entree["corps"]
+        if not description and entree["orga"] and f" {entree['orga']}" in entree["titre"]:
+            description = entree["titre"].split(f" {entree['orga']}", 1)[1].strip(" .,-–—")[:1000]
         evenements.append(_evenement(
-            nom, cfg, titre, " + ".join(artistes), date_ev, "",
-            categorie=detecter_categorie(genre), genres=genre,
-            complement=complement, description=description, lieu=lieu,
-            image=image, url_evenement=href,
-            url_billetterie=billetteries.get(href, ""),
+            nom, cfg, titre, " + ".join(artistes), date_ev, heure,
+            categorie=detecter_categorie(entree["genre"]), genres=entree["genre"],
+            complement=complement, description=description,
+            lieu=lieu_canonique(entree["infos"], cfg), image=entree["img"],
+            url_evenement=href, url_billetterie=billetteries.get(href, ""),
             prix=f"{m_prix.group(1)} €" if m_prix else ""))
     return evenements
 
@@ -918,8 +1074,12 @@ def scraper_maison_bleue(nom: str = "Maison Bleue") -> list[dict]:
     cfg = SOURCES[nom]
     mots = mots_image(cfg)
     # Motif : bouton de réservation d'une carte (pas seulement des classes CSS
-    # du thème, présentes même sans événement).
-    soup = BeautifulSoup(_get_rendu(cfg["url"], r"mec-booking-button"), "html.parser")
+    # du thème, présentes même sans événement). Le bouton 'En savoir plus' du
+    # bas de page charge la suite du listing en Ajax : cliqué par le
+    # navigateur (cliques de la config).
+    soup = BeautifulSoup(
+        _get_rendu(cfg["url"], r"mec-booking-button", cliques=cfg.get("cliques", "")),
+        "html.parser")
     exclus = {g.lower() for g in cfg.get("genres_exclus", [])}
     titres = [t for t in soup.find_all(["h3", "h4"])
               if t.get_text(" ", strip=True) and len(t.get_text(" ", strip=True)) <= 140]
@@ -997,7 +1157,7 @@ def scraper_halle_verriere(nom: str = "Halle Verrière") -> list[dict]:
     # Motif : classes propres au site (fiche + cartes), absentes d'une page vide.
     soup = BeautifulSoup(_get_rendu(cfg["url"], r"genreevt|titevt"), "html.parser")
     liens = [a for a in soup.find_all("a", href=re.compile(r"/evenement/", re.IGNORECASE))
-             if a.get_text(" ", strip=True).lower() == "en savoir plus"]
+             if "en savoir plus" in a.get_text(" ", strip=True).lower()]
     evenements, vus = [], set()
     en_attente = []  # (date, séances, url de fiche)
     for a_el in liens:
@@ -1208,8 +1368,14 @@ def scraper_tanzmatten(nom: str = "Tanzmatten") -> list[dict]:
         if titre_fiche:
             titre = titre_fiche
         categorie = detecter_categorie(genre)
-        if not categorie and "concert" not in genre.lower():
-            continue  # pas un concert
+        if not categorie:
+            if brut:
+                continue  # fiche lisible, rubrique non musicale : pas un concert
+            # Fiche injoignable (site saturé, relais en panne...) : on garde
+            # seulement si le résumé du listing sent la musique.
+            categorie = detecter_categorie(f"{titre} {complement}")
+            if not categorie:
+                continue
         evenements.append(_evenement(
             nom, cfg, titre, titre, date_ev, heure, categorie=categorie,
             genres=genre, complement=complement, image=image, url_evenement=lien,
@@ -1642,7 +1808,12 @@ def scraper_zone51(nom: str = "Zone51") -> list[dict]:
     posts = [(nettoyer_html(((ev.get("title") or {}).get("rendered") or "")),
               ev.get("link") or "")
              for ev in (data if isinstance(data, list) else [])]
-    posts = [(t, l) for t, l in posts if t and l and "atelier" not in t.lower()]
+    # Anciennes éditions ('ROCK YOUR BRAIN FEST 2025', 'PORTES OUVERTES 2024')
+    # : inutile de lire leurs pages, leur date sans année roulerait sur
+    # l'année à venir.
+    posts = [(t, l) for t, l in posts if t and l and "atelier" not in t.lower()
+             and all(int(a) >= date.today().year
+                     for a in re.findall(r"20\d\d", t))]
     pages_brutes = _fiches_parallele([l for _, l in posts], max_workers=6)
     for titre, lien in posts:
         brut = pages_brutes.get(lien, "")
@@ -1682,6 +1853,11 @@ def scraper_zone51(nom: str = "Zone51") -> list[dict]:
         for date_ev, bloc_lignes in sections:
             if date_ev < date.today():
                 continue  # la REST renvoie aussi les archives ('SACEM', 2012...)
+            # Année dans le titre ('FEST 2025', '... 2024') différente de la
+            # date lue (sans année, roulée sur l'année à venir) : ancienne
+            # édition, on écarte.
+            if any(int(a) != date_ev.year for a in re.findall(r"20\d\d", titre)):
+                continue
             artistes, styles, heure = [], [], ""
             for l in bloc_lignes:
                 ma = re.match(r"^(.{2,60}?)\s*\(([^()]{3,40})\)\s*$", l)
@@ -2248,9 +2424,13 @@ def scraper_autrecanal(nom: str = "Autre Canal") -> list[dict]:
         sous = carte.find(class_="mosaique-evt-sous-titre")
         sous_titre = sous.get_text(" ", strip=True) if sous is not None else ""
         artistes = " + ".join(x for x in (titre, sous_titre) if x)
-        genres = " ".join(t.get_text(" ", strip=True)
-                          for t in carte.find_all(class_="evt-tags-item")
-                          if t.get_text(" ", strip=True).lower() != "concert")
+        tags = [t.get_text(" ", strip=True) for t in carte.find_all(class_="evt-tags-item")]
+        # L'agenda liste TOUT (marchés, ateliers, scolaires, masterclass) : on
+        # ne garde que les cartes taggées 'Concert' ; les autres tags sont les
+        # styles ('Metal'...).
+        if not any(t.lower() == "concert" for t in tags):
+            continue
+        genres = " ".join(t for t in tags if t.lower() != "concert")
         complement = sous_titre
         statut_el = carte.find(class_="statut-places")
         if statut_el is not None:
