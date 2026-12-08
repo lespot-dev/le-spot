@@ -5,7 +5,7 @@ from datetime import date, timedelta
 
 from notion_sync import Notion
 from normalize import empreinte_artistes, noms_artistes, normaliser, similarite
-from sources import collecter_toutes_sources
+from sources import collecter_toutes_sources, enrichir_avec_fiches
 from config import SEUIL_SIMILARITE, SOURCES
 
 
@@ -66,17 +66,22 @@ def main():
                   "(ancienne édition probable).")
             evenements.remove(ev)
 
+    # Complément automatique : pour les événements dont le listing ne donne
+    # pas prix / description / billetterie / visuel / statut, on lit leur
+    # fiche (métadonnées OpenGraph + texte), sans service externe.
+    enrichir_avec_fiches(evenements)
+
     if args.dump:
+        # NB : SOURCES est déjà importé en tête de fichier ; un import local
+        # ici rendrait la variable locale et planterait le filtre d'horizon.
         from bs4 import BeautifulSoup
-        from config import SOURCES
-        from sources import http_get
+        from sources import _get_rendu
         cfg = next((c for c in SOURCES.values() if c["nom"].lower() == args.dump.lower()), None)
         if cfg is None:
             print(f"[dump] source inconnue : {args.dump} (choix : {', '.join(SOURCES)})")
         else:
-            from sources import _get_rendu
             # Motif vide : le contenu direct n'est jamais suffisant -> on voit
-            # dans le log quelle voie (direct/relais) fonctionne pour ce site.
+            # dans le log quelle voie (direct / navigateur / relais) fonctionne.
             texte = BeautifulSoup(_get_rendu(cfg["url"]), "html.parser").get_text("\n")
             print(f"---- DEBUT DUMP {cfg['nom']} ----")
             print(texte[:8000])
