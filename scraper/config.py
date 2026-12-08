@@ -201,11 +201,38 @@ SOURCES = {
         "url": "https://www.theatredelachouc.com/saison-2026-2027/",
         "lieu": "Théâtre de la Choucrouterie", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
     },
-    # Sites en JavaScript (contenu absent du HTML) : à traiter autrement plus tard.
-    # "Péniche Mécanique" (penichemecanique.com), "Nancy Jazz Pulsations",
-    # "Schiltigheim" : base demandée https://www.ville-schiltigheim.fr/agenda/
-    # ?categorie=culture (fiche + bouton billetterie + tarifs 'Plein 28€') ;
-    # agenda 100 % JS : timeout même avec rendu JS, à reprendre plus tard.
+    "Autre Canal": {
+        "nom": "L'Autre Canal", "parseur": "autrecanal",
+        "url": "https://lautrecanalnancy.fr/agenda",
+        "lieu": "L'Autre Canal", "ville": "Nancy, France", "dept": "54 – Meurthe-et-Moselle",
+    },
+    "Gueulard Plus": {
+        "nom": "Gueulard Plus", "parseur": "gueulard",
+        "url": "https://legueulardplus.fr/agenda?category=87&intensite=All",
+        "lieu": "Le Gueulard Plus", "ville": "Nilvange, France", "dept": "57 – Moselle",
+    },
+    "See You Soon": {
+        "nom": "See You Soon", "parseur": "seeyousoon",
+        "url": "https://seeyousoon.info/billetterie/",
+        # Salle de séance variable (Zénith Strasbourg, etc.) : déduite du slug
+        # de la fiche par le parseur ; ces valeurs servent de défaut.
+        "lieu": "Strasbourg", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
+    "Label LN": {
+        "nom": "Label LN", "parseur": "labelln",
+        "url": "https://www.label-ln.fr/concert.html",
+        # Tournée multi-villes : lieu/ville déduits de chaque étape par le
+        # parseur ; ces valeurs servent de défaut.
+        "lieu": "Label LN", "ville": "Grand Est, France", "dept": "–",
+        "villes_gardees": ["strasbourg", "sausheim", "colmar", "mutzig",
+                           "ludres", "nancy", "metz", "amnéville", "thionville"],
+    },
+    # À reprendre plus tard : "Shotgun" (shotgun.live : SPA derrière un mur de
+    # cookies RGPD, même rendu navigateur ne sort que la politique de
+    # cookies), "Péniche Mécanique" (pas d'infos exploitables), "Nancy Jazz
+    # Pulsations" et "Schiltigheim"
+    # (https://www.ville-schiltigheim.fr/agenda/?categorie=culture : agenda
+    # 100 % JS, timeout même avec rendu, à coder via l'API de l'onglet Réseau).
 }
 
 # Alias de salles -> (lieu, ville, département) canoniques. Utilisé quand une
