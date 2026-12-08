@@ -29,9 +29,14 @@ def trouver_correspondance(ev: dict, lignes: list[dict]):
     for ligne in lignes:
         if ligne["date"] == ev["date"] and ligne["lieu_norm"] == normaliser(ev["lieu"]):
             # Même tête d'affiche (ex : 'Feldup' vs 'Feldup & The Showerheads')
-            # OU empreinte suffisamment proche.
+            # OU empreinte suffisamment proche. Pour les lignes venues de
+            # l'agenda Google (souvent notées différemment des sites), le
+            # titre de l'événement scrapé peut aussi rattraper.
             if (similarite(empreinte, ligne["empreinte"]) >= SEUIL_SIMILARITE
-                    or (premier and premier == ligne.get("premier"))):
+                    or (premier and premier == ligne.get("premier"))
+                    or (ligne["lien_agenda"] and ev["titre"]
+                        and similarite(normaliser(ev["titre"]),
+                                       normaliser(ligne["titre"])) >= SEUIL_SIMILARITE)):
                 return ligne, "flou"
     return None, None
 
@@ -129,7 +134,10 @@ def main():
                 # dans '🟢 Heure').
                 champs = {"🟢 Catégorie", "🟢 Source", "🟢 Statut", "🟢 Lien événement",
                           "🟢 Billetterie", "🟢 Prix", "🟢 Description",
-                          "🟢 Date", "🟢 Groupes"}
+                          "🟢 Date", "🟢 Groupes",
+                          # Lieu/ville suivent le site (changement de salle,
+                          # déplacement...) : colonnes gérées par les scripts.
+                          "🟢 Lieu / Salle", "🟢 Ville / Pays"}
                 if ev.get("heure"):
                     # On n'écrit l'Heure que si le scraping en a trouvé une :
                     # jamais de vidage d'une Heure remplie à la main.
