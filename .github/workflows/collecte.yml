@@ -3,7 +3,6 @@ name: Collecte quotidienne
 on:
   schedule:
     - cron: "0 4 * * *" # 5h00 heure de Paris en hiver (UTC+1). En été : 3h UTC = 5h aussi.
-  # Lancement manuel avec arguments en plus (ex : --dump "Halle Verrière").
   workflow_dispatch:
     inputs:
       arguments:
