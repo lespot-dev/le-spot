@@ -114,7 +114,10 @@ def main():
 
     creees, mises_a_jour = 0, 0
     for ev in evenements:
-        if not ev["titre"].strip() and not ev["artistes_brut"].strip():
+        # Garde renforcé : un titre/artiste sans AUCUNE lettre (lignes
+        # '[cree] 2026-12-15' venues de cartes au texte vide) n'atteint
+        # jamais Notion.
+        if not re.search(r"[a-zà-ÿ]", f"{ev['titre']} {ev['artistes_brut']}", re.IGNORECASE):
             print(f" [ignore] événement sans titre ni artiste ({ev['date']}, {ev['source']}).")
             continue
         ligne, mode = trouver_correspondance(ev, lignes)
@@ -142,16 +145,48 @@ def main():
                     # On n'écrit l'Heure que si le scraping en a trouvé une :
                     # jamais de vidage d'une Heure remplie à la main.
                     champs.add("🟢 Heure")
+                # Étiquettes 'X modifiée' dans '🔵 Statut à vérifier'
+                # (multi-select) : une étiquette simple par colonne dont la
+                # valeur CHANGE réellement (réécrite à l'identique = silencieux).
+                etiquettes = []
+                if ev["date"] != ligne.get("date", ""):
+                    etiquettes.append("Date modifiée")
+                if (ev.get("heure") or "") != ligne.get("heure", ""):
+                    etiquettes.append("Heure modifiée")
+                if normaliser(ev.get("lieu") or "") != normaliser(ligne.get("lieu", "")):
+                    etiquettes.append("Lieu modifié")
+                if normaliser(ev.get("ville") or "") != normaliser(ligne.get("ville", "")):
+                    etiquettes.append("Ville modifiée")
+                if (ev.get("prix") or "") != ligne.get("prix", ""):
+                    etiquettes.append("Prix modifié")
+                if (ev.get("url_billetterie") or "") != ligne.get("billetterie", ""):
+                    etiquettes.append("Billetterie modifiée")
+                if (ev.get("url_evenement") or "") != ligne.get("lien", ""):
+                    etiquettes.append("Lien événement modifié")
+                if ev.get("categorie") and ev["categorie"] != ligne.get("categorie", ""):
+                    etiquettes.append("Catégorie modifiée")
+                groupes_nouveaux = " ; ".join(
+                    [g.strip() for g in re.split(r"\s+\+\s+", ev["artistes_brut"]) if g.strip()][:5])
+                if groupes_nouveaux and groupes_nouveaux != ligne.get("groupes", ""):
+                    etiquettes.append("Groupes modifiés")
                 # Rappel 'annulé/report/complet' : 'À vérifier' sauf si la case
-                # vaut déjà 'Traité' ; vidée quand le doute est levé. Ne touche
+                # vaut déjà 'Traité' ; retiré quand le doute est levé. Ne touche
                 # jamais 🟢 Statut ni 🔵 Validation.
+                manuels = [s for s in (ligne.get("a_verifier") or [])
+                           if s in ("À vérifier", "Traité")]
                 doute = re.search(r"annul|cancel|report|complet",
                                   f"{ev.get('description', '')} {ev.get('complement', '')}", re.I)
-                if doute and not ev.get("statut_billetterie") and ligne.get("a_verifier") != "Traité":
+                if doute and not ev.get("statut_billetterie") and "Traité" not in manuels \
+                        and "À vérifier" not in manuels:
+                    etiquettes.append("À vérifier")
+                elif (not doute or ev.get("statut_billetterie")) and "À vérifier" in manuels:
+                    manuels.remove("À vérifier")  # résolu : étiquette retirée
+                if etiquettes or any("modifi" in s for s in (ligne.get("a_verifier") or [])):
+                    # Réécrit la case : nouvelles étiquettes + statuts manuels
+                    # conservés ('Traité' n'est jamais écrasé) ; les vieilles
+                    # étiquettes 'modifiée' périmées disparaissent.
                     champs.add("🔵 Statut à vérifier")
-                elif ((not doute or ev.get("statut_billetterie"))
-                      and ligne.get("a_verifier") == "À vérifier"):
-                    champs.add("🔵 Statut à vérifier")  # résolu : champ vidé
+                    ev["_verifier"] = manuels + etiquettes
                 if not ligne.get("image"):
                     # Complète l'affiche uniquement si la ligne n'en a pas encore
                     # (jamais d'écrasement d'un visuel choisi à la main).
