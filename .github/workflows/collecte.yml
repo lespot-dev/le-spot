@@ -4,7 +4,12 @@ on:
   schedule:
     - cron: "0 4 * * *" # 5h00 heure de Paris en hiver (UTC+1). En été : 3h UTC = 5h aussi.
   workflow_dispatch: {} # permet un lancement manuel de test
-
+    inputs:
+      arguments:
+        description: 'Arguments en plus (ex : --dump "Halle Verrière" pour déboguer)'
+        required: false
+        default: ""
+        
 jobs:
   collecte:
     runs-on: ubuntu-latest
