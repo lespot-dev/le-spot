@@ -3,13 +3,14 @@ name: Collecte quotidienne
 on:
   schedule:
     - cron: "0 4 * * *" # 5h00 heure de Paris en hiver (UTC+1). En été : 3h UTC = 5h aussi.
-  workflow_dispatch: {} # permet un lancement manuel de test
+  # Lancement manuel avec arguments en plus (ex : --dump "Halle Verrière").
+  workflow_dispatch:
     inputs:
       arguments:
         description: 'Arguments en plus (ex : --dump "Halle Verrière" pour déboguer)'
         required: false
         default: ""
-        
+
 jobs:
   collecte:
     runs-on: ubuntu-latest
@@ -31,4 +32,4 @@ jobs:
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
-        run: python scraper/main.py --envoyer
+        run: python scraper/main.py ${{ inputs.arguments || '--envoyer' }}
