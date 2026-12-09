@@ -111,9 +111,13 @@ class Notion:
         if "🟢 Groupes" not in existantes:
             patch["🟢 Groupes"] = {"rich_text": {}}  # 'A ; B ; C' (fléchage Artistes)
         if "🔵 Statut à vérifier" not in existantes:
-            patch["🔵 Statut à vérifier"] = {"select": {"options": [
+            patch["🔵 Statut à vérifier"] = {"multi_select": {"options": [
                 {"name": "À vérifier"}, {"name": "Traité"},
             ]}}
+        elif existantes["🔵 Statut à vérifier"].get("type") == "select":
+            # Passage en sélection multiple : une étiquette simple par colonne
+            # modifiée par un script ('Date modifiée', 'Prix modifié'...).
+            patch["🔵 Statut à vérifier"] = {"multi_select": {}}
         if patch:
             rep = self.session.patch(f"{API}/databases/{self.db}", json={"properties": patch})
             rep.raise_for_status()
@@ -173,7 +177,17 @@ class Notion:
                     "image": (props.get("🔵 Image / visuel") or {}).get("url") or "",
                     "validation": self._select(props.get("🔵 Validation")),
                     "source": self._select(props.get("🟢 Source")),
-                    "a_verifier": self._select(props.get("🔵 Statut à vérifier")),
+                    "heure": self._texte(props.get("🟢 Heure")),
+                    "lieu": self._texte(props.get("🟢 Lieu / Salle")),
+                    "ville": self._texte(props.get("🟢 Ville / Pays")),
+                    "prix": self._texte(props.get("🟢 Prix")),
+                    "billetterie": (props.get("🟢 Billetterie") or {}).get("url") or "",
+                    "lien": (props.get("🟢 Lien événement") or {}).get("url") or "",
+                    "groupes": self._texte(props.get("🟢 Groupes")),
+                    "categorie": self._select(props.get("🟢 Catégorie")),
+                    "a_verifier": [s.get("name", "") for s in
+                                   ((props.get("🔵 Statut à vérifier") or {})
+                                    .get("multi_select") or [])],
                 })
             if not donnees.get("has_more"):
                 break
@@ -268,14 +282,18 @@ class Notion:
         if ev.get("complement"):
             # 'Tribute to...', 'OVERTURE feat. ...' : précieux pour la suite.
             proprietes["🔵 Commentaires / Notes"] = {"rich_text": [{"text": {"content": ev["complement"]}}]}
-        # Rappel non bloquant : description/complément parlent d'annulation,
-        # de report ou de complet alors que 🟢 Statut est vide -> 'À vérifier'.
-        # (La fusion ne réécrit jamais une case passée à 'Traité' à la main.)
-        a_verifier = bool(re.search(r"annul|cancel|report|complet",
-                                    f"{ev.get('description', '')} {ev.get('complement', '')}",
-                                    re.I)) and not ev.get("statut_billetterie")
-        proprietes["🔵 Statut à vérifier"] = ({"select": {"name": "À vérifier"}}
-                                               if a_verifier else {"select": None})
+        # '🔵 Statut à vérifier' en multi-select : statuts manuels ('À
+        # vérifier', 'Traité') + une étiquette simple par colonne modifiée par
+        # un script (liste ev['_verifier'] fournie par la fusion ; sans elle,
+        # règle du doute description/complément pour les nouvelles lignes).
+        if "_verifier" in ev:
+            etats = list(ev["_verifier"])
+        else:
+            etats = (["À vérifier"]
+                     if re.search(r"annul|cancel|report|complet",
+                                  f"{ev.get('description', '')} {ev.get('complement', '')}",
+                                  re.I) and not ev.get("statut_billetterie") else [])
+        proprietes["🔵 Statut à vérifier"] = {"multi_select": [{"name": s} for s in etats]}
         return proprietes
 
     @staticmethod
