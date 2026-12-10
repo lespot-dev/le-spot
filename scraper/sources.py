@@ -76,8 +76,8 @@ def nettoyer_html(texte: str) -> str:
 
 
 def heure_normale(heure: str) -> str:
-    """'19h30', '19h', '19:30' -> '19:30' (format attendu par Notion)."""
-    m = re.match(r"^(\d{1,2})\s*h\s*(\d{2})?$", (heure or "").strip())
+    """'19h30', '19h', '19:30', '20 : 00' -> '19:30' (format attendu par Notion)."""
+    m = re.match(r"^(\d{1,2})\s*[h:]\s*(\d{2})?$", (heure or "").strip())
     if m:
         return f"{int(m.group(1)):02d}:{int(m.group(2) or 0):02d}"
     return heure or ""
@@ -514,24 +514,31 @@ def _statut_fiche(texte: str) -> str:
 
 def _heure_fiche(texte: str) -> str:
     """Premier horaire plausible d'une fiche : '20h30', '20:30', '20 h 30',
-    'portes 19h' -> '20:30'. Cherche d'abord près d'un mot-clé (portes,
-    début, concert...), sinon le premier horaire isolé du texte ; ignore les
-    durées ('durée 2h30') et les nombres sans h/':'."""
+    '20 : 00' (composants web séparés en spans). Ordre de priorité :
+    horaire près de 'début/concert/spectacle', puis premier horaire isolé
+    HORS 'portes' (l'horaire des portes n'est pas celui du concert), puis
+    'portes 19h' en dernier recours. Durées ('durée 2h30') ignorées."""
     texte = texte.lower()
-    # 1 : horaire annoncé près d'un mot-clé.
-    for m in re.finditer(r"(?:portes?|d[ée]but|concert|spectacle|show)"
-                         r"[^\d\n]{0,25}(\d{1,2})\s*[h:]\s*(\d{2})?\b", texte):
-        h, mn = int(m.group(1)), int(m.group(2) or 0)
-        if h <= 23 and mn <= 59:
-            return heure_normale(f"{h}h{mn:02d}")
-    # 2 : premier horaire isolé du texte (hors durées annoncées).
-    for m in re.finditer(r"\b(\d{1,2})\s*[h:]\s*(\d{2})?\b", texte):
-        if "durée" in texte[max(0, m.start() - 10):m.start()]:
-            continue
-        h, mn = int(m.group(1)), int(m.group(2) or 0)
-        if h <= 23 and mn <= 59:
-            return heure_normale(f"{h}h{mn:02d}")
-    return ""
+
+    def premier(motif: str, evite_portes: bool = False) -> str:
+        for m in re.finditer(motif, texte):
+            if evite_portes and "porte" in texte[max(0, m.start() - 15):m.start()]:
+                continue
+            if "durée" in texte[max(0, m.start() - 10):m.start()]:
+                continue
+            h, mn = int(m.group(1)), int(m.group(2) or 0)
+            if h <= 23 and mn <= 59:
+                return heure_normale(f"{h}h{mn:02d}")
+        return ""
+
+    t = premier(r"(?:d[ée]but|concert|spectacle|show)"
+                r"[^\d\n]{0,25}(\d{1,2})\s*[h:]\s*(\d{2})?\b")
+    if t:
+        return t
+    t = premier(r"\b(\d{1,2})\s*[h:]\s*(\d{2})?\b", evite_portes=True)
+    if t:
+        return t
+    return premier(r"portes?[^\d\n]{0,25}(\d{1,2})\s*[h:]\s*(\d{2})?\b")
 
 
 _genres_wd_cache: dict[str, list[str]] = {}
@@ -719,12 +726,18 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
                     or soup.find("meta", attrs={"name": "description"}))
             if meta and meta.get("content", "").strip():
                 ev["description"] = meta["content"].strip()[:1000]
-        if not ev.get("description"):
+        # Contenu principal de la page (main/article) : pour la description,
+        # mais AUSSI pour heure/prix/statut/genres ci-dessous. Les menus et
+        # blocs 'aussi au programme' annoncent des statuts d'AUTRES événements
+        # ('Complet', 'Reporté' à tort : ISHA & Limsa d'Aulnay au Noumatrouff,
+        # faux statuts en cascade sur le réseau Zénith).
+        principal = soup.find("main") or soup.find("article")
+        if principal is not None and len(principal.get_text(" ", strip=True)) <= 120:
+            principal = None  # trop court : coquille vide, on garde la page
+        if not ev.get("description") and principal is not None:
             # Dernier recours : contenu principal de la page (h3 + <p><strong>
             # des fiches Z7, sans classe identifiable).
-            principal = soup.find("main") or soup.find("article")
-            if principal is not None and 120 < len(principal.get_text(" ", strip=True)):
-                ev["description"] = principal.get_text(" ", strip=True)[:1000]
+            ev["description"] = principal.get_text(" ", strip=True)[:1000]
         if not ev.get("image"):
             meta = soup.find("meta", attrs={"property": "og:image"})
             if meta and meta.get("content"):
@@ -737,9 +750,24 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
             noms = [n for n in noms if n and n.lower() not in (ev.get("titre") or "").lower()]
             if noms:
                 ev["artistes_brut"] = " + ".join(dict.fromkeys(noms))
-        texte = soup.get_text(" ", strip=True)
-        if not ev.get("heure"):
-            ev["heure"] = _heure_fiche(texte)
+        texte = (principal if principal is not None else soup).get_text(" ", strip=True)
+        # Genre affiché sur la fiche en ligne courte ('Rap / Hip-Hop' au
+        # Noumatrouff, 'Rock'...) : ligne de 30 caractères au plus dont le
+        # style est reconnu. Les lignes de menu/description longues sont
+        # écartées d'elles-mêmes.
+        if not ev.get("categorie") and principal is not None:
+            for l_fiche in principal.get_text("\n", strip=True).split("\n"):
+                if 0 < len(l_fiche) <= 30:
+                    cat_fiche = detecter_categorie(l_fiche)
+                    if cat_fiche:
+                        ev["categorie"] = cat_fiche
+                        break
+        # Horaire : la Laiterie n'affiche que l'heure des PORTES sur son
+        # listing -> l'horaire de la fiche (début du concert) remplace.
+        if not ev.get("heure") or ev.get("source") == "Laiterie":
+            h_fiche = _heure_fiche(texte)
+            if h_fiche:
+                ev["heure"] = h_fiche
         if not ev.get("prix"):
             ev["prix"] = _prix_fiche(texte)
         if not ev.get("statut_billetterie"):
@@ -1613,6 +1641,9 @@ def scraper_eden(nom: str = "Eden Sausheim") -> list[dict]:
             nom, cfg, titre, titre, date_ev, heure,
             statut=statut,
             image=_nettoyer_img(img, cfg["url"]), url_evenement=url_ev))
+    # return indispensable : sans lui la fonction renvoie None, le relais
+    # réessaie pour rien et len(None) fait planter la collecte.
+    return evenements
 
 
 def _ld_json(soup) -> dict:
@@ -2569,21 +2600,28 @@ def scraper_pmc(nom: str = "PMC Strasbourg") -> list[dict]:
         titre_txt = h.get_text(" ", strip=True) if h else re.sub(
             r"^Du\s+\d{1,2}/\d{1,2}/\d{2,4}\s+au\s+\d{1,2}/\d{1,2}/\d{2,4}\s*", "", texte)
         tete, complement = tete_affiche(titre_txt)
-        img = a.find("img")
         ev = _evenement(
             nom, cfg, tete, "", date(an, mois, jour), "",
             statut="Annulé" if re.search(r"annul", texte, re.I) else "",
             complement=complement,
-            image=_nettoyer_img(img, cfg["url"]) if img else "", url_evenement=href)
+            url_evenement=href)
         evenements.append(ev)
         en_attente.append((ev, href))
     # Billetterie : ancre 'BILLETTERIE' de la fiche (ticketmaster, GDP...).
+    # Image : PAS celle du listing (c'est le logo du site) ; on lit
+    # l'affiche réelle de la fiche (<img src="/sites/default/files/...">,
+    # ex. 'uploads/Bernard Lavilliers/...'), sinon enrichir la cherchera.
     fiches = _fiches_parallele([u for _, u in en_attente])
     for ev, href in en_attente:
         brut = fiches.get(href, "")
         if not brut:
             continue
         fiche = BeautifulSoup(brut, "html.parser")
+        if not ev.get("image"):
+            im_fiche = fiche.find("img", src=re.compile(r"/sites/default/files/"))
+            if (im_fiche and im_fiche.get("src")
+                    and "logo" not in im_fiche["src"].lower()):
+                ev["image"] = urljoin(href, im_fiche["src"])
         a_bil = fiche.find(
             "a", string=re.compile(r"billet", re.IGNORECASE)) or fiche.find(
             "a", href=re.compile(r"ticketmaster|gdp\.fr|fnac|billetterie", re.IGNORECASE))
@@ -2873,72 +2911,98 @@ def scraper_autrecanal(nom: str = "Autre Canal") -> list[dict]:
 
 
 @_avec_relais_si_vide
-def scraper_gueulard(nom: str = "Gueulard Plus") -> list[dict]:
-    """Le Gueulard Plus (Nilvange), même thème Drupal 'sonic' que L'Autre
-    Canal : cartes <a href=/agenda/<slug>> avec evt-date-num/evt-date-mois,
-    heure span.evt-date-from-hour ('20:00'), badge de style [data-term-name]
-    ('Concert' écarté). Artistes/prix : fiche + enrichissement (spans sans
-    classe stable, tarif rendu en JS mais présent dans le DOM rendu)."""
+# Genres affichés par le site du Gueulard Plus (taxonomy du filtre, déjà
+# normalisés) : ces lignes-là sont des styles, jamais des titres.
+GENRES_GUEULARD = {
+    "afro punk", "afrobeat", "alternatif", "ambient", "atelier",
+    "avant garde", "bassistes", "black", "black metal", "bluegrass",
+    "blues", "celtic", "chanson", "chanson poetique", "concert",
+    "concert tout public", "country", "curieux ses", "dark pop", "darkwave",
+    "death metal", "defrichage", "dimanche en famille", "doom", "doom metal",
+    "dream pop", "clair party", "electro", "eleves musiciens nes",
+    "ethio jazz", "familial", "festif", "folk", "formation",
+    "formation atelier", "french jazz touch", "funk", "g live", "gratuit",
+    "gratuit carte g", "gratuit sur reservation", "grindcore", "grunge",
+    "hard", "hardcore", "hip hop", "hyperpop", "jazz", "jeune public",
+    "les eclairantes", "math rock", "metal", "metalcore", "musiciens nes",
+    "musique concrete", "musiques dites du monde", "navette", "neo nordic",
+    "neo latino", "noise", "nouvelle generation", "nu jazz",
+    "offres speciales adherents g", "pop", "post hardcore", "post harcore",
+    "post punk", "professeurs de musique", "punk", "ragga dancehall", "rap",
+    "reggae", "rencontre", "rock", "rock psyche", "shoegaze", "ska",
+    "sludge", "sludge metal", "sortie d album", "spoken word", "streaming",
+    "surf", "synth pop", "synthwave", "tango", "tarif univlorraine", "velo",
+    "world music",
+}
+
+
+def scraper_gueulard(nom: str = "Le Gueulard Plus") -> list[dict]:
+    """Le Gueulard Plus (Nilvange), site refait (Supersoniks) : cartes
+    <a href=/agenda/<slug>> dont le texte enchaîne jour ('Jeu.'), numéro
+    ('10'), mois ('décembre'), mois abrégé ('Déc.'), année, heure ('20:00'),
+    type ('Concert'), genres, puis les artistes ('ÃO' puis '+ Floèmee', ou
+    'Sarāb + La Flemme' sur une ligne), des mentions de production
+    ('En accord avec...', 'présentent') et un tarif éventuel. On saute les
+    lignes de genres (GENRES_GUEULARD) et de production ; 1re ligne
+    restante = titre, lignes '+ X' = suite des artistes."""
     cfg = SOURCES[nom]
-    soup = BeautifulSoup(_get_rendu(cfg["url"], r"evt-date-num|/agenda/[a-z0-9-]+"),
+    soup = BeautifulSoup(_get_rendu(cfg["url"], r"20:\d\d|/agenda/[a-z0-9-]+"),
                          "html.parser")
-    cartes = [a for a in soup.find_all("a", href=re.compile(r"/agenda/[a-z0-9-]+"))
-              if a.find("img") is not None]
     evenements, vus = [], set()
-    for carte in cartes:
-        lien = urljoin(cfg["url"], carte["href"])
-        texte_carte = carte.get_text(" ", strip=True)
-        num = carte.find(class_="evt-date-num")
-        moisc = carte.find(class_="evt-date-mois")
-        heure = ""
-        if num is not None and moisc is not None:
-            m = re.search(r"(\d{1,2})", moisc.get_text())
-            if not m or not num.get_text(strip=True).isdigit():
+    for carte in soup.find_all("a", href=re.compile(r"/agenda/[a-z0-9-]+")):
+        lignes = [l.strip() for l in carte.get_text("\n", strip=True).split("\n")
+                  if l.strip()]
+        if not lignes:
+            continue
+        tete_lignes = " ".join(lignes[:12])
+        m = re.search(r"(?:lun|mar|mer|jeu|ven|sam|dim)\w*\.?\s+(\d{1,2})\s+"
+                      r"([a-zéûôà]+)\.?\s+(?:[a-zéûôà]+\.?\s+)?(20\d\d)\s+"
+                      r"(\d{1,2}):(\d{2})", tete_lignes, re.IGNORECASE)
+        if not m or not (mois := mois_depuis(m.group(2))):
+            continue
+        try:
+            date_ev = date(int(m.group(3)), mois, int(m.group(1)))
+        except ValueError:
+            continue
+        heure = f"{int(m.group(4)):02d}:{m.group(5)}"
+        titre, suite = "", []
+        for l in lignes:
+            n = normaliser(l)
+            if (not n or n in GENRES_GUEULARD
+                    or n in {"janvier", "fevrier", "mars", "avril", "mai",
+                             "juin", "juillet", "aout", "septembre",
+                             "octobre", "novembre", "decembre", "janv",
+                             "fevr", "avr", "juil", "sept", "oct", "nov",
+                             "dec"}
+                    or re.match(r"^(?:lun|mar|mer|jeu|ven|sam|dim)", n)
+                    or re.fullmatch(r"[\d.:]+|20\d\d", l)
+                    or re.search(r"report du\b|^\[", l)
+                    or re.search(r"en accord avec|en coproduction"
+                                 r"|pr[ée]sentent|pr[ée]sente\b", l, re.I)
+                    or re.fullmatch(r"\+?\s*premi[èe]re partie", l, re.I)):
                 continue
-            mois, jour = int(m.group(1)), int(num.get_text(strip=True))
-            try:
-                date_ev = date(annee_par_defaut(jour, mois), mois, jour)
-            except ValueError:
+            if l.startswith("+"):
+                if "première partie" not in l.lower():
+                    suite.append(l.lstrip("+ ").strip())
                 continue
-            h_el = carte.find(class_="evt-date-from-hour")
-            if h_el is not None:
-                heure = heure_normale(h_el.get_text(" ", strip=True))
-        else:
-            # Site refait : la date est en texte libre dans le lien
-            # ('jeudi Jeu.10 décembre Déc.2026 20:00 Concert ...').
-            m = re.search(r"\b(\d{1,2})\s+([a-zéûôà]+)", texte_carte, re.IGNORECASE)
-            mois = mois_depuis(m.group(2)) if m else None
-            an = re.search(r"(20\d\d)", texte_carte)
-            if not m or not mois or not an:
-                continue
-            try:
-                date_ev = date(int(an.group(1)), mois, int(m.group(1)))
-            except ValueError:
-                continue
-            mh = re.search(r"\b(\d{1,2}:\d{2})\b", texte_carte)
-            if mh:
-                heure = mh.group(1)
-        t_el = carte.find(["h2", "h3", "h4"])
-        titre = t_el.get_text(" ", strip=True) if t_el is not None else ""
+            if not titre:
+                titre = l
+            else:
+                break  # tarif / mention 'Vente sur place...' : c'est fini
         if not titre:
             continue
-        genres = " ".join(el.get_text(" ", strip=True)
-                          for el in carte.find_all(attrs={"data-term-name": True})
-                          if el.get_text(" ", strip=True).lower() != "concert")
+        artistes_brut = titre if not suite else f"{titre} + {' + '.join(suite)}"
         cle = (date_ev.isoformat(), normaliser(titre))
         if cle in vus:
             continue
         vus.add(cle)
         image = _choisir_image(carte, cfg["url"])
-        if not image:
-            srcset_el = carte.find("img", attrs={"data-srcset": True})
-            if srcset_el is not None:
-                image = srcset_el["data-srcset"].split(",")[0].strip().split(" ")[0]
-        statut = "Reporté" if re.search(r"\breport[ée]e?s?\b", texte_carte, re.I) else ""
+        statut = "Reporté" if re.search(r"\breport", carte.get_text(" ", strip=True),
+                                        re.I) else ""
         evenements.append(_evenement(
-            nom, cfg, titre, titre, date_ev, heure,
-            categorie=detecter_categorie(genres), genres=genres, statut=statut,
-            image=image, url_evenement=lien))
+            nom, cfg, titre, artistes_brut, date_ev, heure,
+            genres=" ".join(suite), statut=statut,
+            image=image, url_evenement=urljoin(cfg["url"], carte["href"])))
     return evenements
 
 
@@ -3083,9 +3147,10 @@ FIABILITE = [
     "Laiterie", "Zénith Strasbourg", "Zénith Nancy", "Galaxie Amnéville",
     "Arènes de Metz", "Grillen", "Point d'Eau", "Maison Bleue", "Molodoï",
     "Halle Verrière", "Noumatrouff", "Dominicains", "Tanzmatten", "La Grenze",
-    "Choucrouterie", "Z7 Pratteln", "PMC Strasbourg", "Marché Off", "Zone51",
-    "Espace Django", "Salle Europe", "Illiade", "L'Autre Canal", "Gueulard Plus",
-    "Eden Sausheim", "Headbang", "See You Soon", "Label LN",
+    "Choucrouterie", "Z7 Pratteln", "Marché Off", "Zone51",
+    "Espace Django", "Salle Europe", "Illiade", "L'Autre Canal",
+    "Le Gueulard Plus", "Eden Sausheim", "Headbang", "PMC Strasbourg",
+    "See You Soon", "Label LN",
 ]
 
 
@@ -3181,13 +3246,20 @@ def collecter_toutes_sources() -> list[dict]:
     # risque des blocages côté sites (et leurs robots.txt).
     with ThreadPoolExecutor(max_workers=6) as pool:
         emplois = {}
-        for nom_cfg, cfg in SOURCES.items():
+        # Sites lourds D'ABORD (rendu navigateur + relais + fiches en série) :
+        # ils démarrent pendant que les 6 threads sont libres ; les sites
+        # rapides tournent derrière et rattrapent les lents en fin de course.
+        lourds = {"Tanzmatten", "La Grenze", "Autre Canal", "Maison Bleue",
+                  "See You Soon", "Headbang", "Eden Sausheim",
+                  "Le Gueulard Plus", "Salle Europe", "Théâtre de Colmar"}
+        for nom_cfg in sorted(SOURCES, key=lambda n: n not in lourds):
+            cfg = SOURCES[nom_cfg]
             parseur = PARSEURS.get(cfg.get("parseur", ""))
             if parseur:
                 emplois[nom_cfg] = pool.submit(parseur, nom_cfg)
         for nom_cfg, emploi in emplois.items():
             try:
-                trouves = emploi.result()
+                trouves = emploi.result() or []  # None (parseur bugué) -> []
                 print(f"[collecte] {nom_cfg} : {len(trouves)} événement(s).")
                 if not trouves:
                     print(f"           ↳ 0 événement : site changé ou robot bloqué. "
