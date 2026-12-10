@@ -37,16 +37,29 @@ HEADERS = {
 def http_get(url: str, essais: int = 2) -> str:
     """GET avec relance (1s) : un timeout isolé ne tue plus la source.
     Timeout court : 30 s sur chaque fiche injoignable faisaient durer
-    l'enrichissement des 300+ fiches plus de 10 minutes."""
+    l'enrichissement des 300+ fiches plus de 10 minutes. Plafond de 10 Mo :
+    une réponse géante (relais en crise, fichier détourné...) est tronquée
+    au lieu de saturer la mémoire du runner et tuer toute la collecte."""
     erreur = None
     for tentative in range(essais):
+        reponse = None
         try:
-            reponse = requests.get(url, headers=HEADERS, timeout=12)
+            reponse = requests.get(url, headers=HEADERS, timeout=12, stream=True)
             reponse.raise_for_status()
-            return reponse.text
+            morceaux, taille = [], 0
+            for morceau in reponse.iter_content(65536):
+                taille += len(morceau)
+                if taille > 10 * 1024 * 1024:
+                    raise requests.RequestException(f"réponse > 10 Mo : {url}")
+                morceaux.append(morceau)
+            brut = b"".join(morceaux)
+            return brut.decode(reponse.encoding or "utf-8", "replace")
         except requests.RequestException as e:
             erreur = e
             time.sleep(1 + tentative)
+        finally:
+            if reponse is not None:
+                reponse.close()
     raise erreur
 
 
@@ -1236,6 +1249,34 @@ def scraper_maison_bleue(nom: str = "Maison Bleue") -> list[dict]:
     return evenements
 
 
+def _titre_hv(titre: str) -> str:
+    """Nettoie un titre Halle Verrière : retire la mention de pays entre
+    parenthèses ('NENA (DE)' → 'NENA') et les 'invités' finaux, puis
+    capitalise les titres tout en majuscules ('PLATEAU TRIBUTE METAL' →
+    'Plateau Tribute Metal'). Sont épargnés : les mots de 2 lettres max et
+    sans voyelle (DJ, MC, NTM), les mots contenant un chiffre ou un '/'
+    (AC/DC, U2), et les articles français courants (mis en minuscules sauf
+    en début de titre). Un titre déjà en casse mixte n'est jamais retouché."""
+    t = re.sub(r"\s*\([A-Z]{2,3}\)\s*", " ", titre).strip()
+    t = re.sub(r"[\s,+]*invit[ée]s?\s*$", "", t, flags=re.IGNORECASE).strip(" -–+")
+    if not t or t.upper() != t:
+        return t
+    articles = {"de", "du", "la", "le", "les", "des", "et", "à", "au", "aux",
+                "en", "d", "l", "sur"}
+    mots = t.split()
+    for k, mot in enumerate(mots):
+        base = mot.lower().strip(".,'")
+        if any(c.isdigit() for c in mot) or "/" in mot or len(mot) <= 2:
+            continue  # sigle court, U2, AC/DC : on garde la casse d'origine
+        if base in articles and k > 0:
+            mots[k] = mot.lower()
+        elif not re.search(r"[aeiouyà-ÿ]", mot.lower()):
+            continue  # sigle sans voyelle (NTM) : on garde la casse
+        else:
+            mots[k] = mot.capitalize()
+    return " ".join(mots)
+
+
 @_avec_relais_si_vide
 def scraper_halle_verriere(nom: str = "Halle Verrière") -> list[dict]:
     """Cartes ancrées sur les liens 'En savoir plus' : elles ne portent que la
@@ -1284,8 +1325,12 @@ def scraper_halle_verriere(nom: str = "Halle Verrière") -> list[dict]:
         seances = [heure_normale(s) for s in re.split(r"\s*&\s*", horaires)]
         # Titre de secours lu sur la carte (la fiche est parfois injoignable) :
         # 1re ligne après la date ('NOËLS DE MOSELLE', 'TOM FRAGER INVITÉS').
-        titre_carte = next((l.strip() for l in apres[i_date + 1:i_date + 4]
-                            if len(l.strip()) > 2), "")
+        # On saute la ligne d'horaire ('- 14h30 & 16h') quand la date est
+        # coupée en deux lignes : ce n'est pas un titre.
+        titre_carte = _titre_hv(next(
+            (l.strip() for l in apres[i_date + 1:i_date + 5]
+             if len(l.strip()) > 2 and not re.match(r"^-\s*\d{1,2}h", l)),
+            ""))
         url_ev = urljoin(cfg["url"], a_el.get("href", ""))
         cle = (url_ev, date_ev.isoformat(), seances[0])
         if cle in vus:
@@ -1293,23 +1338,39 @@ def scraper_halle_verriere(nom: str = "Halle Verrière") -> list[dict]:
         vus.add(cle)
         en_attente.append((date_ev, seances, url_ev, titre_carte))
     # Titre/style/prix lus sur les fiches (rendues via navigateur/relais si le
-    # GET direct est vide) : motif = classes propres à la fiche.
-    fiches = _fiches_parallele([u for _, _, _, u in en_attente],
+    # GET direct est vide) : motif = classes propres à la fiche. Piège : la
+    # liste de compréhension doit prendre le 3e élément du tuple (l'URL), pas
+    # le 4e (le titre de secours, qu'on ne doit JAMAIS passer à _fiches_...).
+    fiches = _fiches_parallele([u for _, _, u, _ in en_attente],
                                motif=r"titevt|genreevt|digitick")
     for date_ev, seances, url_ev, titre_carte in en_attente:
         brut = fiches.get(url_ev, "")
         if not brut:
             continue
         fiche = BeautifulSoup(brut, "html.parser")
+        # Titre et artistes : spans .titarthome du h1 (le 1er est le titre,
+        # les suivants sont les premières parties) ; 'invités' n'est pas un
+        # artiste. h2.nomartiste donne les groupes, en secours/complément.
+        spans = [_titre_hv(s.get_text(" ", strip=True))
+                 for s in fiche.select("h1 .titarthome")]
+        spans = [s for s in spans if s
+                 and not re.fullmatch(r"invit[ée]s?", s, re.IGNORECASE)]
+        groupes = [_titre_hv(s.get_text(" ", strip=True))
+                   for s in fiche.select("h2.nomartiste span")]
         titre_el = (fiche.find(id="nomsoiree")
                     or fiche.find("h1", class_=re.compile("titevt"))
                     or fiche.find("h1"))
-        titre = titre_el.get_text(" ", strip=True) if titre_el is not None else ""
+        titre = spans[0] if spans else ""
+        if not titre and groupes:
+            titre = groupes[0]
         if not titre:
             # Fiche illisible : on garde au moins le titre de la carte.
+            titre = _titre_hv(titre_el.get_text(" ", strip=True)) if titre_el is not None else ""
+        if not titre:
             titre = titre_carte
         if not titre:
             continue
+        artistes = spans or ([groupes[0]] if groupes else [titre])
         genre_el = fiche.find(id="genreevt")
         genre = genre_el.get_text(" ", strip=True) if genre_el is not None else ""
         complement = f"Également à {' et '.join(seances[1:])}" if len(seances) > 1 else ""
@@ -1318,7 +1379,7 @@ def scraper_halle_verriere(nom: str = "Halle Verrière") -> list[dict]:
         if a_bil and a_bil.get("href"):
             url_bil = urljoin(url_ev, a_bil["href"])
         evenements.append(_evenement(
-            nom, cfg, titre, titre, date_ev, seances[0],
+            nom, cfg, titre, artistes, date_ev, seances[0],
             categorie=detecter_categorie(genre), genres=genre or "Musique",
             complement=complement, prix=_prix_fiche(fiche.get_text(" ")),
             image=_img_avant(titre_el, url_ev), url_evenement=url_ev,
@@ -1371,128 +1432,124 @@ def scraper_eden(nom: str = "Eden Sausheim") -> list[dict]:
         evenements.append(_evenement(
             nom, cfg, titre, titre, date_ev, "",
             image=_nettoyer_img(img, cfg["url"]), url_evenement=url_ev))
-    return evenements
-
-
-def _fiche_tanzmatten(fiche: str, titre: str) -> tuple[str, str, str, str, str]:
-    """(genre, heure, billetterie, prix, titre) d'un HTML de fiche Tanzmatten :
-    ligne 'Mardi 8 décembre | 20h30' puis genre ('Pop balkanique | Tous
-    publics'...) puis titre. Le site met des morceaux en gras (<strong>), ce
-    qui coupe la ligne date|heure : on les recolle avant de lire. Titre propre
-    repris du <h1> de la fiche. Billetterie : lien mapado ; prix : tarif
-    'normal' (parterre) du bloc tarifs."""
-    soup = BeautifulSoup(fiche, "html.parser")
-    for el in soup.find_all(["strong", "b"]):
-        el.unwrap()  # 'Mardi<strong>8 décembre</strong>' -> texte continu
-    lignes = [l.strip() for l in soup.get_text("\n").split("\n") if l.strip()]
-    titre_fiche = ""
-    h1 = soup.find("h1")
-    if h1:
-        titre_fiche = h1.get_text(" ", strip=True)
-    for i, l in enumerate(lignes):
-        if re.match(r"^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)", l, re.I) and "|" in l:
-            m = re.search(r"(\d{1,2})h(\d{2})", l)
-            heure = f"{int(m.group(1)):02d}:{m.group(2)}" if m else ""
-            genre = ""
-            for suiv in lignes[i + 1:i + 4]:
-                if titre_fiche and suiv.lower() == titre_fiche.lower():
-                    break  # titre atteint : pas de genre affiché
-                if "|" in suiv:
-                    genre = suiv.split("|")[0].strip()
-                    break
-                if 0 < len(suiv) <= 40:
-                    genre = suiv
-                    break
-            url_bil, prix = "", ""
-            a_bil = soup.find("a", href=re.compile(r"mapado\.com/event"))
-            if a_bil and a_bil.get("href"):
-                url_bil = a_bil["href"]
-            m_prix = re.search(r"normal\s*:\s*(\d+(?:[.,]\d{1,2})?)\s*€",
-                               soup.get_text(" "), re.I)
-            if m_prix:
-                prix = f"{m_prix.group(1)} €"
-            return genre, heure, url_bil, prix, titre_fiche
-    return "", "", "", "", titre_fiche
 
 
 @_avec_relais_si_vide
 def scraper_tanzmatten(nom: str = "Tanzmatten") -> list[dict]:
-    """Carte : <img> liée vers la fiche / <h2>titre</h2> / description / date.
-
-    La rubrique (pop balkanique, chanson, théâtre...) n'existe que sur la fiche
-    : on la lit là-bas, avec l'heure. Seuls les événements musicaux sont gardés
-    ('concert' dans la rubrique, ou genre reconnu). Photos de presse récupérées
-    sur les cartes (l'agenda culturel les affiche aussi).
-    """
+    """Billetterie Mapado (tanzmatten-billetterie.mapado.com) : une carte par
+    événement, <a href="/event/..."> portant <h3>titre</h3>, la date
+    ('Mer. 17 févr. 2027 à 20:30'), la salle et la ville. Les classes
+    'sc-...' du site sont des hash CSS-in-JS instables : on se guide sur la
+    structure (h3, ancre, img) et les classes stables 'mpd-*'. Sur la fiche :
+    tarifs (blocs 'mpd-card', prix = TARIF NORMAL le moins cher), premières
+    parties (<p><strong>OUTED</strong></p>) et statut 'Complet' quand TOUS
+    les tarifs affichent 'Il ne reste plus de billet à ce tarif'. La
+    catégorie n'est pas affichée sur le listing : elle est lue dans le
+    JSON-LD de la fiche (@type MusicEvent) ; théâtre, danse, cirque écartés.
+    Le filtre par catégories de la billetterie (Concert-conférence,
+    Blues/Rock...) peut aussi être posé directement dans l'URL de config."""
     cfg = SOURCES[nom]
-    soup = BeautifulSoup(_get_rendu(cfg["url"], r"\d{1,2}h\d{2}"), "html.parser")
-    titres = [t for t in soup.find_all(["h2", "h3"])
-              if t.get_text(" ", strip=True) and len(t.get_text(" ", strip=True)) <= 300]
+    soup = BeautifulSoup(_get_rendu(cfg["url"], r"/event/\d+"), "html.parser")
     evenements, vus = [], set()
-    en_attente = []  # (titre, date, complément, image, lien fiche)
-    for i, t_el in enumerate(titres):
-        titre = t_el.get_text(" ", strip=True)
-        # Le titre du listing colle parfois titre + résumé + date ('Macéra
-        # Une odyssée... ven. 22 janv. 2027') : suffixe de date retiré.
-        titre = re.sub(r"[\s.]*\b(?:lun|mar|mer|jeu|ven|sam|dim)\.?\s+\d{1,2}\s+"
-                       r"[a-zéûôà.]+\s+\d{4}\s*$", "", titre, flags=re.I).strip()
-        _, apres = _textes_bornes(t_el, titres[i - 1] if i else None,
-                                  titres[i + 1] if i + 1 < len(titres) else None,
-                                  avant=0, apres=6)
-        date_ev = None
-        # La date peut être DANS le h2 (collée au titre) ou après, sur sa
-        # propre ligne : cherchée dans l'un comme dans l'autre.
-        m = re.search(r"(?:lun|mar|mer|jeu|ven|sam|dim)\.?\s+(\d{1,2})\s+([a-zéûôà.]+)\s+(\d{4})\b",
-                      titre + " ¶ " + " ¶ ".join(apres), re.IGNORECASE)
-        if m and (mois := mois_depuis(m.group(2))):
-            try:
-                date_ev = date(int(m.group(3)), mois, int(m.group(1)))
-            except ValueError:
-                date_ev = None
-        if date_ev is None:
+    en_attente = []  # (titre, 1re partie, date, heure, image, lien fiche)
+    for a_el in soup.find_all("a", href=re.compile(r"/(?:en/)?event/\d")):
+        h3 = a_el.find("h3")
+        if h3 is None:
             continue
-        complement = next((l for l in apres
-                           if l != titre and len(l) <= 300
-                           and not re.match(r"^(?:lun|mar|mer|jeu|ven|sam|dim)\.?\s+\d", l, re.I)), "")
-        # Le h2 est PORTÉ par l'ancre vers la fiche ; l'image (lazy) est dans
-        # cette même ancre. Fallback : médias AVANT le titre.
-        a_porte = t_el.find_parent("a", href=True)
-        lien, image = "", ""
-        if a_porte is not None:
-            lien = urljoin(cfg["url"], a_porte["href"])
-            if (img := a_porte.find("img")) is not None:
-                image = _nettoyer_img(img, cfg["url"])
-        if not image or not lien:
-            image2, lien2 = _media_avant(t_el, cfg["url"])
-            image, lien = image or image2, lien or lien2
+        titre = h3.get_text(" ", strip=True)
+        texte = a_el.get_text("\n", strip=True)
+        # Date de la carte : 'Mer. 17 févr. 2027 à 20:30' (l'heure peut
+        # manquer). Les ateliers en plage ('Du mar. 2 févr. au jeu. 17 juin')
+        # matchent aussi : c'est la fiche (JSON-LD) qui les écarte.
+        m = re.search(r"(?:lun|mar|mer|jeu|ven|sam|dim)\.?\s+(\d{1,2})\s+"
+                      r"([a-zéûôà.]+)\.?\s+(\d{4})(?:\s+à\s+(\d{1,2}[:h]\d{2}))?",
+                      texte, re.IGNORECASE)
+        if not m or not (mois := mois_depuis(m.group(2))):
+            continue
+        jour = int(m.group(1))
+        try:
+            date_ev = date(int(m.group(3)), mois, jour)
+        except ValueError:
+            continue
+        # Première partie parfois annoncée sur la carte :
+        # 'YSÉ (+ OUTED en 1ère partie)'.
+        mp = re.search(r"\(\+\s*(.+?)\s+en\s+1[èe]re\s+partie\)",
+                       titre, re.IGNORECASE)
+        premiere = mp.group(1).strip() if mp else ""
+        titre = re.sub(r"\s*\(\+.*$", "", titre).strip()
+        # Artiste/groupe principal : partie du titre avant le tiret ou la
+        # parenthèse ('NIGHT FEVER - A Tribute to the Bee Gees' ->
+        # 'NIGHT FEVER'). Le titre complet est conservé comme titre.
+        artiste = re.split(r"\s+-\s+|\s+\(", titre)[0].strip() or titre
+        # Les relais rendent parfois la version /en/ : on force le français.
+        lien = urljoin(cfg["url"], re.sub(r"^/en/", "/", a_el.get("href", "")))
+        image = ""
+        if (img := a_el.find("img")) is not None:
+            image = _nettoyer_img(img, cfg["url"])
         cle = (date_ev.isoformat(), titre.lower())
         if not lien or cle in vus:
             continue
         vus.add(cle)
-        en_attente.append((titre, date_ev, complement, image, lien))
-    # Fiches récupérées en parallèle : genre, heure, billetterie mapado et
-    # tarif 'normal' (parterre). Théâtre, cirque, danse, humour écartés.
-    fiches = _fiches_parallele([l for *_, l in en_attente], motif=r"\d{1,2}h\d{2}")
-    for titre, date_ev, complement, image, lien in en_attente:
+        en_attente.append((titre, premiere, date_ev, m.group(4) or "", image, lien))
+    # Fiches en parallèle : JSON-LD (@type), tarifs, 1re partie, Complet.
+    fiches = _fiches_parallele([e[-1] for e in en_attente], motif=r"mpd-|ld\+json")
+    for titre, premiere, date_ev, heure, image, lien in en_attente:
         brut = fiches.get(lien, "")
-        genre, heure, url_bil, prix, titre_fiche = (
-            _fiche_tanzmatten(brut, titre) if brut else ("", "", "", "", ""))
-        # Titre propre repris de la fiche quand elle en donne un.
-        if titre_fiche:
-            titre = titre_fiche
-        categorie = detecter_categorie(genre)
-        if not categorie:
-            if brut:
-                continue  # fiche lisible, rubrique non musicale : pas un concert
-            # Fiche injoignable (site saturé, relais en panne...) : on garde
-            # seulement si le résumé du listing sent la musique.
-            categorie = detecter_categorie(f"{titre} {complement}")
-            if not categorie:
-                continue
+        type_ld, prix, statut = "", "", ""
+        if brut:
+            fiche = BeautifulSoup(brut, "html.parser")
+            ld = fiche.find("script", type="application/ld+json")
+            if ld is not None and ld.string:
+                try:
+                    type_ld = str(json.loads(ld.string).get("@type") or "")
+                except (ValueError, TypeError):
+                    type_ld = ""
+            # Tarifs : blocs 'mpd-card' contenant 'TARIF' ; prix = tarif
+            # NORMAL le moins cher ; 'Complet' si TOUS affichent la mention
+            # 'Il ne reste plus de billet à ce tarif' (liste d'attente).
+            prix_val, complets, nb_tarifs = None, 0, 0
+            for b in fiche.find_all("div", class_="mpd-card"):
+                tb = b.get_text(" ", strip=True)
+                if "TARIF" not in tb.upper():
+                    continue
+                nb_tarifs += 1
+                if "plus de billet" in tb.lower():
+                    complets += 1
+                    continue
+                if "NORMAL" not in tb.upper():
+                    continue
+                mp2 = re.search(r"(\d[\d\s\u00a0]*(?:[.,]\d{1,2})?)\s*€", tb)
+                if mp2:
+                    v = float(mp2.group(1).replace("\u00a0", "").replace(" ", "")
+                              .replace(",", "."))
+                    prix_val = v if prix_val is None else min(prix_val, v)
+            prix = f"{prix_val:g} €" if prix_val is not None else ""
+            statut = "Complet" if nb_tarifs and complets == nb_tarifs else ""
+            # Première partie annoncée sur la fiche par un <p> réduit à un
+            # <strong> tout en majuscules ('OUTED') ; la baseline de la fiche
+            # ('Une pop douce...') n'est pas en majuscules : écartée.
+            if not premiere:
+                for p_el in fiche.find_all("p"):
+                    st = p_el.find("strong")
+                    if st is None:
+                        continue
+                    txt = st.get_text(" ", strip=True)
+                    if (txt and txt.upper() == txt and 2 < len(txt) <= 40
+                            and txt.lower() not in titre.lower()):
+                        premiere = txt
+                        break
+            if type_ld and re.search(r"theater|dance|comedy|exhibition|visualarts"
+                                     r"|conference|movie", type_ld, re.IGNORECASE):
+                continue  # TheaterEvent, DanceEvent... : pas un concert
+        categorie = detecter_categorie(titre)
+        if brut and not type_ld and not categorie:
+            continue  # fiche lisible, aucun signal musical : pas un concert
+        complement = f"Avec {premiere} en première partie" if premiere else ""
+        artistes = f"{artiste} + {premiere}" if premiere else artiste
         evenements.append(_evenement(
-            nom, cfg, titre, titre, date_ev, heure, categorie=categorie,
-            genres=genre, complement=complement, image=image, url_evenement=lien,
-            url_billetterie=url_bil, prix=prix))
+            nom, cfg, titre, artistes, date_ev, heure, categorie=categorie or "Concert",
+            complement=complement, image=image, url_evenement=lien,
+            statut=statut, prix=prix))
     return evenements
 
 
