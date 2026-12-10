@@ -329,7 +329,9 @@ def _rendu_playwright(url: str, attente_ms: int = 2500, cliques: str = "") -> st
 
 
 _domaines_sans_relais: set[str] = set()  # secours échoué 3 fois de suite : on ne réessaie plus
-_domaines_navigateur: set[str] = set()  # GET direct déjà échoué : pages suivantes -> navigateur/relais directement
+# 'seeyousoon.info' pré-seedé : fiches = coquille JavaScript en GET direct,
+# l'enrichissement doit passer d'emblée par le navigateur.
+_domaines_navigateur: set[str] = {"seeyousoon.info"}  # GET direct déjà échoué : pages suivantes -> navigateur/relais directement
 # Domaines où le GET direct ne rend JAMAIS le contenu (agenda en JavaScript,
 # rendu selon la langue du serveur) : navigateur direct, dès le 1er appel.
 # Le navigateur Playwright rend en fr-FR : Mapado ne mélange plus de pages
@@ -1035,13 +1037,20 @@ def scraper_zenith(nom: str) -> list[dict]:
         elif "report" in texte:
             ev["statut_billetterie"] = "Reporté"
         # Lien billetterie : bouton 'Réserver' de la fiche (modal-booking__cta),
-        # différent de la page événement.
+        # différent de la page événement. Repli : uniquement un lien DONT LE
+        # TEXTE est un bouton de réservation (sinon on attrapait le premier
+        # lien /product/ de la page : produit d'un AUTRE spectacle, blocs
+        # 'aussi au programme' ou sélecteur de langue).
         a_bil = fiche.find("a", class_=re.compile("modal-booking__cta"))
         if a_bil is None:
-            a_bil = fiche.find("a", href=re.compile(r"billetterie\.|/product/", re.I))
+            a_bil = next((a for a in fiche.find_all("a", href=re.compile(r"billetterie\.|/product/", re.I))
+                          if re.search(r"r[ée]server|billetterie|acheter|book|tickets?",
+                                       a.get_text(" ", strip=True), re.I)), None)
         if a_bil and a_bil.get("href"):
-            ev["url_billetterie"] = a_bil["href"]
-            a_tarifer.append((ev, a_bil["href"]))
+            # Réseau Zénith : la version /en/ est servie hors de France ;
+            # la billetterie et son prix 'TARIF NORMAL' sont en français.
+            ev["url_billetterie"] = re.sub(r"/en(/|$)", r"/fr\1", a_bil["href"])
+            a_tarifer.append((ev, ev["url_billetterie"]))
     # Prix : le 'TARIF NORMAL' le plus bas de la page billetterie.
     pages_bil = _fiches_parallele([u for _, u in a_tarifer])
     for ev, url_bil in a_tarifer:
@@ -1051,7 +1060,9 @@ def scraper_zenith(nom: str) -> list[dict]:
         tarifs = re.findall(r"tarif\s+normal[^0-9]{0,60}(\d+(?:[.,]\d{1,2})?)\s*€",
                             page_bil, re.IGNORECASE)
         if tarifs:
-            ev["prix"] = f"{min(float(t.replace(',', '.')) for t in tarifs):g} €"
+            # 'à partir de' : le tarif normal le plus bas, d'autres tarifs
+            # (carré or, réduit...) existent sur la page.
+            ev["prix"] = f"à partir de {min(float(t.replace(',', '.')) for t in tarifs):g} €"
     return list(collecte.values())
 
 
@@ -2859,7 +2870,7 @@ SALLES_SEE_YOU_SOON = [
     ("point d eau", "Le Point d'Eau", "Ostwald, France", "67 – Bas-Rhin"),
     ("point deau", "Le Point d'Eau", "Ostwald, France", "67 – Bas-Rhin"),
     ("dome mutzig", "Le Dôme", "Mutzig, France", "67 – Bas-Rhin"),
-    ("galaxie amneville", "Le Galaxie", "Amnéville, France", "57 – Moselle"),
+    ("galaxie amneville", "Le Galaxie Amnéville", "Amnéville, France", "57 – Moselle"),
     ("autre canal", "L'Autre Canal", "Nancy, France", "54 – Meurthe-et-Moselle"),
     ("poirel", "Salle Poirel", "Nancy, France", "54 – Meurthe-et-Moselle"),
     ("espace grun", "Espace Grün", "Cernay, France", "68 – Haut-Rhin"),
