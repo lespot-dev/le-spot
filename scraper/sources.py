@@ -1649,7 +1649,9 @@ def scraper_tanzmatten(nom: str = "Tanzmatten") -> list[dict]:
     NORMAL le moins cher), premières parties (<p><strong>OUTED</strong></p>)
     et statut 'Complet' quand TOUS les tarifs affichent 'Il ne reste plus de
     billet à ce tarif'. La catégorie n'est pas affichée sur le listing :
-    elle est déduite du @type JSON-LD (theater, dance, comedy... écartés)."""
+    elle est déduite du @type JSON-LD (theater, dance, comedy... écartés) ;
+    'Concert' n'est PAS une catégorie : sans style identifié, la case reste
+    vide."""
     cfg = SOURCES[nom]
     soup = BeautifulSoup(_get_rendu(cfg["url"], r"/event/\d+"), "html.parser")
     evenements, vus = [], set()
@@ -1716,9 +1718,11 @@ def scraper_tanzmatten(nom: str = "Tanzmatten") -> list[dict]:
                 except ValueError:
                     pass
             # Tarifs : blocs 'mpd-card' contenant 'TARIF' ; prix = tarif
-            # NORMAL le moins cher ; 'Complet' si TOUS affichent la mention
-            # 'Il ne reste plus de billet à ce tarif' (liste d'attente).
-            prix_val, complets, nb_tarifs = None, 0, 0
+            # NORMAL le moins cher, sinon le tarif le moins cher affiché
+            # ('TARIF ADULTE' 7 € de 'Poil de la Bête' était ignoré -> prix
+            # vide) ; 'Complet' si TOUS affichent la mention 'Il ne reste
+            # plus de billet à ce tarif' (liste d'attente).
+            prix_val, prix_normal, complets, nb_tarifs = None, None, 0, 0
             for b in fiche.find_all("div", class_="mpd-card"):
                 tb = b.get_text(" ", strip=True)
                 if "TARIF" not in tb.upper():
@@ -1727,13 +1731,16 @@ def scraper_tanzmatten(nom: str = "Tanzmatten") -> list[dict]:
                 if "plus de billet" in tb.lower():
                     complets += 1
                     continue
-                if "NORMAL" not in tb.upper():
-                    continue
                 mp2 = re.search(r"(\d[\d\s\u00a0]*(?:[.,]\d{1,2})?)\s*€", tb)
-                if mp2:
-                    v = float(mp2.group(1).replace("\u00a0", "").replace(" ", "")
-                              .replace(",", "."))
+                if not mp2:
+                    continue
+                v = float(mp2.group(1).replace("\u00a0", "").replace(" ", "")
+                          .replace(",", "."))
+                if "NORMAL" in tb.upper():
+                    prix_normal = v if prix_normal is None else min(prix_normal, v)
+                else:
                     prix_val = v if prix_val is None else min(prix_val, v)
+            prix_val = prix_normal if prix_normal is not None else prix_val
             prix = f"{prix_val:g} €" if prix_val is not None else ""
             statut = "Complet" if nb_tarifs and complets == nb_tarifs else ""
             # Première partie annoncée sur la fiche par un <p> réduit à un
@@ -1760,7 +1767,7 @@ def scraper_tanzmatten(nom: str = "Tanzmatten") -> list[dict]:
         complement = f"Avec {premiere} en première partie" if premiere else ""
         artistes = f"{artiste} + {premiere}" if premiere else artiste
         evenements.append(_evenement(
-            nom, cfg, titre, artistes, date_ev, heure, categorie=categorie or "Concert",
+            nom, cfg, titre, artistes, date_ev, heure, categorie=categorie,
             complement=complement, image=image, url_evenement=lien,
             statut=statut, prix=prix))
     return evenements
