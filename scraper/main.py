@@ -16,15 +16,32 @@ def premier_artiste(ev: dict) -> str:
     return normaliser(noms[0]) if noms else ""
 
 
+# Mots sans valeur d'identification dans les titres de tournée / tributes :
+# ils n'entrent pas dans l'exigence « tous les noms présents » de la passe
+# artistes ('Bernard Lavilliers Tour 2027' vs 'BERNARD LAVILLIERS').
+MOTS_GENERIQUES = {"the", "tribute", "tour", "live"}
+
+
+def _mot_artiste_ok(mot: str, mots: set) -> bool:
+    """Vrai si le mot figure tel quel dans `mots`, ou en préfixe d'un mot
+    d'au moins 4 lettres ('beat' reconnu dans 'beatles', 'best' dans
+    'bestbeat') : tolère les variantes de nom du même concert."""
+    return mot in mots or (len(mot) >= 4 and any(m.startswith(mot) for m in mots))
+
+
 def fusionner_sources(evenements: list[dict]) -> list[dict]:
     """Un même concert annoncé par plusieurs sources (Zénith + Label LN +
     See You Soon...) ne doit donner qu'une ligne Notion : champs de la source
     la plus fiable, complétés par les autres ; toutes les origines sont
     retenues ('_sources', écrites dans la colonne Source multi-select).
-    Identité : même date + même tête d'affiche + même salle canonique."""
+    Identité : même date + même tête d'affiche + même salle canonique.
+    Les événements sans titre NI artistes (fragments de parse) sont jetés :
+    ils polluaient le log de fusions « (vide) -> X » sans rien apporter."""
     groupes: dict[tuple, dict] = {}
     resultat: list[dict] = []
     for ev in evenements:
+        if not ev.get("titre") and not ev.get("artistes_brut"):
+            continue  # ni titre ni artistes : pas d'identité, on jette
         tete, _ = tete_affiche(ev.get("titre") or ev["artistes_brut"])
         cle = (ev["date"], normaliser(tete or ev["artistes_brut"]),
                normaliser(lieu_canonique(ev.get("lieu") or "",
@@ -77,22 +94,29 @@ def trouver_correspondance(ev: dict, lignes: list[dict]):
                                        normaliser(ligne["titre"])) >= SEUIL_SIMILARITE)):
                 return ligne, "flou"
     # Passe 'artistes' : même date + même salle, et tous les noms d'artistes
-    # de l'un apparaissent comme mots dans le titre/artistes de l'autre
-    # ('Bigflo Oli Karma Tour' chez Label LN vs 'BigFlo & Oli' sur les sites
-    # de salles : titre de tournée d'un côté, nom d'artiste de l'autre).
-    # Noms d'au moins 3 lettres, test dans les DEUX sens ; sans les autres
-    # passes, ces doublons Label LN n'étaient jamais remontés.
+    # de l'un apparaissent dans le titre/artistes de l'autre. Cas visés :
+    # titre de tournée vs nom d'artiste ('Bernard Lavilliers Tour 2027' vs
+    # 'BERNARD LAVILLIERS', 'Bigflo Oli Karma Tour' vs 'BigFlo & Oli') et
+    # variantes du même nom ('The Beatles Symphony Club The Bestbeat' vs
+    # '"THE BEST BEAT SYMPHONY CLUB" (Beatles Tribute)'). Les noms sont
+    # comparés mot à mot (les noms multi-mots sont aplatis), avec tolérance
+    # de préfixe à partir de 4 lettres ('beat' ~ 'beatles', 'best' ~
+    # 'bestbeat') ; les mots génériques ('the', 'tribute', 'tour', 'live')
+    # ne comptent pas dans l'exigence du "tous présents".
     mots_ev = set(normaliser(ev["titre"]).split()) | set(normaliser(ev["artistes_brut"]).split())
-    noms_ev = [n for n in normaliser(premier_artiste(ev)).split() if len(n) >= 3]
+    noms_ev = [w for x in noms_artistes(ev["artistes_brut"])
+               for w in normaliser(x).split()
+               if len(w) >= 3 and w not in MOTS_GENERIQUES]
     for ligne in lignes:
         if ligne["date"] != ev["date"] or ligne["lieu_norm"] != normaliser(ev["lieu"]):
             continue
-        noms_ligne = [n for n in (ligne.get("noms") or []) if len(n) >= 3]
+        noms_ligne = [w for w in (ligne.get("noms") or [])
+                      if len(w) >= 3 and w not in MOTS_GENERIQUES]
         if not noms_ligne:
             continue
-        mots_ligne = set(normaliser(ligne["titre"]).split()) | set(" ".join(noms_ligne).split())
-        if (noms_ev and all(n in mots_ligne for n in noms_ev)) \
-                or all(n in mots_ev for n in noms_ligne):
+        mots_ligne = set(normaliser(ligne["titre"]).split()) | set(noms_ligne)
+        if ((noms_ev and all(_mot_artiste_ok(n, mots_ligne) for n in noms_ev))
+                or all(_mot_artiste_ok(n, mots_ev) for n in noms_ligne)):
             return ligne, "artistes"
     return None, None
 
