@@ -525,6 +525,18 @@ def _wd_pause():
     _wd_dernier_appel = time.time()
 
 
+def _texte_wd(valeur) -> str:
+    """Champ de résultat Wikidata réduit à du texte : 'label' est une chaîne,
+    'match' un DICT ({'text': ..., 'language': ...}), 'aliases' une LISTE de
+    chaînes. Un .strip() direct sur l'un des deux derniers plante ('dict'
+    object has no attribute 'strip'), d'où cette normalisation."""
+    if isinstance(valeur, dict):
+        valeur = valeur.get("text") or valeur.get("label") or ""
+    if isinstance(valeur, list):
+        valeur = " ".join(_texte_wd(v) for v in valeur)
+    return valeur.strip() if isinstance(valeur, str) else ""
+
+
 def genres_wikidata(artiste: str) -> list[str]:
     """Genres (styles) d'un artiste via Wikidata, base sous CC0 (domaine
     public : utilisable commercialement, contrairement aux tags MusicBrainz,
@@ -552,9 +564,9 @@ def genres_wikidata(artiste: str) -> list[str]:
         cible = sans_accents(artiste.strip().lower())
         candidats = [r.get("id") for r in recherche.json().get("search", [])
                      if r.get("id") and cible in {
-                         sans_accents((r.get(k) or "").strip().lower())
+                         sans_accents(_texte_wd(r.get(k)).lower())
                          for k in ("label", "match")}
-                     | {sans_accents((al or "").strip().lower())
+                     | {sans_accents(_texte_wd(al).lower())
                         for al in (r.get("aliases") or [])}]
         for qid in candidats:
             _wd_pause()
@@ -692,7 +704,13 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
     # Duos 'A & B' : deux artistes distincts (Vitaa & Slimane) ou un seul
     # groupe (Mumford & Sons) ? Wikidata (CC0) tranche : on scinde seulement
     # si l'ensemble n'a aucune entité musicale et que CHAQUE moitié en a une.
-    separer_duos(evenements)
+    # Blindage : un imprévu Wikidata (champ au format inattendu) ne doit
+    # JAMAIS tuer l'enrichissement, donc toute la collecte.
+    try:
+        separer_duos(evenements)
+    except Exception as erreur:
+        print(f" [enrichir] séparation des duos en échec ({erreur.__class__.__name__}"
+              f" : {erreur}) : on continue sans.")
     # Styles manquants : Wikidata (CC0, utilisable commercialement) en dernier
     # recours, quand ni le listing ni la fiche n'en donnent. Plafonné à 25
     # artistes par run (1 requête/s) pour ne pas allonger la collecte.
@@ -1370,7 +1388,10 @@ def scraper_halle_verriere(nom: str = "Halle Verrière") -> list[dict]:
             titre = titre_carte
         if not titre:
             continue
-        artistes = spans or ([groupes[0]] if groupes else [titre])
+        # artistes_brut doit être une CHAÎNE (elle repasse dans des regex
+        # dans _evenement) : on joint les spans, jamais la liste brute.
+        artistes = (" + ".join(spans) if spans
+                    else (groupes[0] if groupes else titre))
         genre_el = fiche.find(id="genreevt")
         genre = genre_el.get_text(" ", strip=True) if genre_el is not None else ""
         complement = f"Également à {' et '.join(seances[1:])}" if len(seances) > 1 else ""
@@ -1434,43 +1455,63 @@ def scraper_eden(nom: str = "Eden Sausheim") -> list[dict]:
             image=_nettoyer_img(img, cfg["url"]), url_evenement=url_ev))
 
 
+def _ld_json(soup) -> dict:
+    """Premier bloc JSON-LD exploitable d'une page, sous forme de dict. Les
+    sites React/Next (Mapado...) l'embarquent côté serveur : fiable quelle
+    que soit la langue du rendu. {} si absent ou illisible. Formes gérées :
+    dict simple, liste de dicts, dict avec '@graph' (on y cherche l'Event)."""
+    for script in soup.find_all("script", type="application/ld+json"):
+        try:
+            data = json.loads(script.string or "")
+        except (ValueError, TypeError):
+            continue
+        if isinstance(data, list):
+            data = next((d for d in data if isinstance(d, dict)), {})
+        if isinstance(data, dict) and isinstance(data.get("@graph"), list):
+            data = next((d for d in data["@graph"] if isinstance(d, dict)
+                         and "Event" in str(d.get("@type", ""))), {})
+        if isinstance(data, dict) and data.get("@type"):
+            return data
+    return {}
+
+
 @_avec_relais_si_vide
 def scraper_tanzmatten(nom: str = "Tanzmatten") -> list[dict]:
     """Billetterie Mapado (tanzmatten-billetterie.mapado.com) : une carte par
-    événement, <a href="/event/..."> portant <h3>titre</h3>, la date
-    ('Mer. 17 févr. 2027 à 20:30'), la salle et la ville. Les classes
+    événement, <a href="/event/..."> portant <h3>titre</h3>. Les classes
     'sc-...' du site sont des hash CSS-in-JS instables : on se guide sur la
-    structure (h3, ancre, img) et les classes stables 'mpd-*'. Sur la fiche :
-    tarifs (blocs 'mpd-card', prix = TARIF NORMAL le moins cher), premières
-    parties (<p><strong>OUTED</strong></p>) et statut 'Complet' quand TOUS
-    les tarifs affichent 'Il ne reste plus de billet à ce tarif'. La
-    catégorie n'est pas affichée sur le listing : elle est lue dans le
-    JSON-LD de la fiche (@type MusicEvent) ; théâtre, danse, cirque écartés.
-    Le filtre par catégories de la billetterie (Concert-conférence,
-    Blues/Rock...) peut aussi être posé directement dans l'URL de config."""
+    structure (ancre, h3, img) et les classes stables 'mpd-*'. Date et heure
+    VRAIES lues dans le JSON-LD de la fiche (startDate ISO) : le listing est
+    rendu en français OU en anglais selon le serveur ('Mer. 17 févr. 2027 à
+    20:30' / 'Wed, Feb 17, 2027 at 8:30 PM'), la date de carte n'est qu'un
+    secours. Sur la fiche aussi : tarifs (blocs 'mpd-card', prix = TARIF
+    NORMAL le moins cher), premières parties (<p><strong>OUTED</strong></p>)
+    et statut 'Complet' quand TOUS les tarifs affichent 'Il ne reste plus de
+    billet à ce tarif'. La catégorie n'est pas affichée sur le listing :
+    elle est déduite du @type JSON-LD (theater, dance, comedy... écartés)."""
     cfg = SOURCES[nom]
     soup = BeautifulSoup(_get_rendu(cfg["url"], r"/event/\d+"), "html.parser")
     evenements, vus = [], set()
-    en_attente = []  # (titre, 1re partie, date, heure, image, lien fiche)
+    en_attente = []  # (titre, artiste, 1re partie, date carte, heure carte, image, lien)
     for a_el in soup.find_all("a", href=re.compile(r"/(?:en/)?event/\d")):
-        h3 = a_el.find("h3")
+        h3 = a_el.find(["h3", "h2", "h4"])
         if h3 is None:
             continue
         titre = h3.get_text(" ", strip=True)
         texte = a_el.get_text("\n", strip=True)
-        # Date de la carte : 'Mer. 17 févr. 2027 à 20:30' (l'heure peut
-        # manquer). Les ateliers en plage ('Du mar. 2 févr. au jeu. 17 juin')
-        # matchent aussi : c'est la fiche (JSON-LD) qui les écarte.
+        # Date de CARTE en secours seulement ('Mer. 17 févr. 2027 à 20:30') :
+        # en anglais ('Wed, Feb 17, 2027') elle ne matche pas, sans gravité :
+        # la fiche (JSON-LD) fournit alors la date.
         m = re.search(r"(?:lun|mar|mer|jeu|ven|sam|dim)\.?\s+(\d{1,2})\s+"
                       r"([a-zéûôà.]+)\.?\s+(\d{4})(?:\s+à\s+(\d{1,2}[:h]\d{2}))?",
                       texte, re.IGNORECASE)
-        if not m or not (mois := mois_depuis(m.group(2))):
-            continue
-        jour = int(m.group(1))
-        try:
-            date_ev = date(int(m.group(3)), mois, jour)
-        except ValueError:
-            continue
+        date_carte = heure_carte = None
+        if m and (mois := mois_depuis(m.group(2))):
+            try:
+                date_carte = date(int(m.group(3)), mois, int(m.group(1)))
+            except ValueError:
+                date_carte = None
+            heure_carte = m.group(4) or ""
         # Première partie parfois annoncée sur la carte :
         # 'YSÉ (+ OUTED en 1ère partie)'.
         mp = re.search(r"\(\+\s*(.+?)\s+en\s+1[èe]re\s+partie\)",
@@ -1483,27 +1524,36 @@ def scraper_tanzmatten(nom: str = "Tanzmatten") -> list[dict]:
         artiste = re.split(r"\s+-\s+|\s+\(", titre)[0].strip() or titre
         # Les relais rendent parfois la version /en/ : on force le français.
         lien = urljoin(cfg["url"], re.sub(r"^/en/", "/", a_el.get("href", "")))
+        if not lien or lien in vus:
+            continue
+        vus.add(lien)
         image = ""
         if (img := a_el.find("img")) is not None:
             image = _nettoyer_img(img, cfg["url"])
-        cle = (date_ev.isoformat(), titre.lower())
-        if not lien or cle in vus:
-            continue
-        vus.add(cle)
-        en_attente.append((titre, premiere, date_ev, m.group(4) or "", image, lien))
-    # Fiches en parallèle : JSON-LD (@type), tarifs, 1re partie, Complet.
-    fiches = _fiches_parallele([e[-1] for e in en_attente], motif=r"mpd-|ld\+json")
-    for titre, premiere, date_ev, heure, image, lien in en_attente:
+        en_attente.append((titre, artiste, premiere, date_carte, heure_carte,
+                           image, lien))
+    # Fiches en parallèle : JSON-LD (date, @type), tarifs, 1re partie, Complet.
+    fiches = _fiches_parallele([c[-1] for c in en_attente], motif=r"mpd-|ld\+json")
+    for titre, artiste, premiere, date_carte, heure_carte, image, lien in en_attente:
         brut = fiches.get(lien, "")
         type_ld, prix, statut = "", "", ""
+        date_ev, heure = date_carte, heure_carte
         if brut:
             fiche = BeautifulSoup(brut, "html.parser")
-            ld = fiche.find("script", type="application/ld+json")
-            if ld is not None and ld.string:
+            ld = _ld_json(fiche)
+            type_ld = str(ld.get("@type") or "")
+            # Date/heure officielles : 'startDate' ISO ('2027-02-17T20:30'),
+            # indépendant de la langue du rendu.
+            m_iso = re.search(r"(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?",
+                              str(ld.get("startDate") or ""))
+            if m_iso:
                 try:
-                    type_ld = str(json.loads(ld.string).get("@type") or "")
-                except (ValueError, TypeError):
-                    type_ld = ""
+                    date_ev = date(int(m_iso.group(1)), int(m_iso.group(2)),
+                                   int(m_iso.group(3)))
+                    if m_iso.group(4):
+                        heure = f"{m_iso.group(4)}:{m_iso.group(5)}"
+                except ValueError:
+                    pass
             # Tarifs : blocs 'mpd-card' contenant 'TARIF' ; prix = tarif
             # NORMAL le moins cher ; 'Complet' si TOUS affichent la mention
             # 'Il ne reste plus de billet à ce tarif' (liste d'attente).
@@ -1541,6 +1591,8 @@ def scraper_tanzmatten(nom: str = "Tanzmatten") -> list[dict]:
             if type_ld and re.search(r"theater|dance|comedy|exhibition|visualarts"
                                      r"|conference|movie", type_ld, re.IGNORECASE):
                 continue  # TheaterEvent, DanceEvent... : pas un concert
+        if date_ev is None:
+            continue  # ni fiche lisible ni carte datée : on ne peut rien dire
         categorie = detecter_categorie(titre)
         if brut and not type_ld and not categorie:
             continue  # fiche lisible, aucun signal musical : pas un concert
