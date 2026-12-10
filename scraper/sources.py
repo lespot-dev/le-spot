@@ -6,6 +6,7 @@ import queue
 import re
 import threading
 import time
+import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date
 
@@ -14,7 +15,8 @@ from bs4 import BeautifulSoup, NavigableString
 from urllib.parse import quote, urljoin
 
 from config import FESTIVELS_TITRES, LIEUX_CANONIQUES, SOURCES
-from normalize import detecter_categorie, groupe_valide, normaliser, sans_accents, tete_affiche
+from normalize import (detecter_categorie, groupe_valide, mois_depuis,
+                       normaliser, sans_accents, tete_affiche)
 
 MOIS_FR = {
     "janvier": 1, "janv": 1, "fevrier": 2, "fevr": 2, "mars": 3,
@@ -745,6 +747,33 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
             ev["statut_billetterie"] = _statut_fiche(texte)
         if not ev.get("url_billetterie"):
             ev["url_billetterie"] = _liens_billetterie(soup, ev["url_evenement"])
+        # Label LN : le titre vient du slug et porte le nom de la tournée
+        # ('Bigflo Oli Karma Tour', 'Jeanne Nairi Tour') ; le <h1> de la
+        # fiche porte le vrai nom ('BigFlo & Oli', 'Jeanne'). On préfère le
+        # h1 quand tous ses mots sont déjà dans le titre : c'est ce qui
+        # reconnaissait les doublons avec les sites de salles.
+        if ev.get("source") == "Label LN":
+            h1_ln = soup.find("h1")
+            if h1_ln:
+                t_ln = nettoyer_html(h1_ln.get_text(" ", strip=True))
+                mots_ln = set(normaliser(t_ln).split()) if t_ln else set()
+                if (3 <= len(t_ln) <= 120 and mots_ln
+                        and mots_ln <= set(normaliser(ev["titre"]).split())):
+                    ev["titre"] = t_ln
+                    if ev.get("artistes_brut"):
+                        ev["artistes_brut"] = t_ln
+        # 'À propos' : nom de la section description des fiches Zénith, qui
+        # fuyait en tête de chaque description ('À propos Robert...').
+        if ev.get("description"):
+            ev["description"] = re.sub(r"^à\s*propos\s*:?\s*", "",
+                                       ev["description"], flags=re.IGNORECASE).strip()
+        # Image : dernier recours, une image de contenu au src parlant
+        # (Label LN : images/images_spectacles/spectacle1438_detail.jpg).
+        if not ev.get("image"):
+            img_fiche = soup.find("img", src=re.compile(
+                r"detail|spectacle|affiche|visuel|event", re.I))
+            if img_fiche and img_fiche.get("src"):
+                ev["image"] = urljoin(ev["url_evenement"], img_fiche["src"])
     # Duos 'A & B' : deux artistes distincts (Vitaa & Slimane) ou un seul
     # groupe (Mumford & Sons) ? Wikidata (CC0) tranche : on scinde seulement
     # si l'ensemble n'a aucune entité musicale et que CHAQUE moitié en a une.
@@ -1032,9 +1061,13 @@ def scraper_zenith(nom: str) -> list[dict]:
         fiche = BeautifulSoup(brut, "html.parser")
         el = fiche.find(class_=re.compile("session-status"))
         texte = el.get_text(" ", strip=True).lower() if el else ""
-        if "annul" in texte:
+        # Mots entiers : 'Information report : les billets...' et
+        # "en cas d'annulation" ne sont ni un report ni une annulation
+        # (le sous-mot 'report'/'annul' suffisait -> faux Reporté, Zénith
+        # de Strasbourg).
+        if re.search(r"\bannul[ée]", texte):
             ev["statut_billetterie"] = "Annulé"
-        elif "report" in texte:
+        elif re.search(r"\breport[ée]", texte):
             ev["statut_billetterie"] = "Reporté"
         # Lien billetterie : bouton 'Réserver' de la fiche (modal-booking__cta),
         # différent de la page événement. Repli : uniquement un lien DONT LE
@@ -1051,6 +1084,33 @@ def scraper_zenith(nom: str) -> list[dict]:
             # la billetterie et son prix 'TARIF NORMAL' sont en français.
             ev["url_billetterie"] = re.sub(r"/en(/|$)", r"/fr\1", a_bil["href"])
             a_tarifer.append((ev, ev["url_billetterie"]))
+        # Séances multiples sur la fiche (Les Enfoirés : 7 séances, chacune
+        # avec son horaire, dans <ul class="bl-he__sessions">) : le listing
+        # ne donne qu'une date -> crée les séances manquantes avec l'horaire
+        # lu, et complète l'horaire des dates déjà collectées.
+        for li in fiche.select("ul.bl-he__sessions li"):
+            m_sess = re.search(r"(\d{1,2})\s+([a-zéûôà]+)\.?\s+(\d{4})",
+                               li.get_text(" ", strip=True), re.IGNORECASE)
+            mois_sess = mois_depuis(m_sess.group(2)) if m_sess else None
+            if not mois_sess:
+                continue
+            try:
+                d_sess = date(int(m_sess.group(3)), mois_sess, int(m_sess.group(1)))
+            except ValueError:
+                continue
+            h_sess = ""
+            h_el = li.select_one(".bl-he__session-time")
+            if h_el:
+                m_h = re.search(r"(\d{1,2})\s*h\s*(\d{2})?",
+                                h_el.get_text(" ", strip=True), re.I)
+                if m_h:
+                    h_sess = f"{int(m_h.group(1)):02d}:{m_h.group(2) or '00'}"
+            cle_sess = (d_sess.isoformat(), ev["titre"].lower())
+            if cle_sess in collecte:
+                if h_sess and not collecte[cle_sess]["heure"]:
+                    collecte[cle_sess]["heure"] = h_sess
+            else:
+                collecte[cle_sess] = {**ev, "date": d_sess.isoformat(), "heure": h_sess}
     # Prix : le 'TARIF NORMAL' le plus bas de la page billetterie.
     pages_bil = _fiches_parallele([u for _, u in a_tarifer])
     for ev, url_bil in a_tarifer:
@@ -1486,38 +1546,64 @@ def scraper_halle_verriere(nom: str = "Halle Verrière") -> list[dict]:
 def scraper_eden(nom: str = "Eden Sausheim") -> list[dict]:
     """Eden Sausheim (nouveau site) : page d'accueil, une carte par affiche.
     L'image porte le titre dans son attribut alt et est suivie de la date
-    ('sam. 12 déc.2026') ; l'image est liée vers la page détail. Pas d'horaire
-    ni de genre sur la page d'accueil."""
+    ('sam. 12 déc. 2026'), de l'horaire ('20h') et du lien vers la page
+    détail. La carte est découpée en petits éléments (jour / n° / mois /
+    année, badge 'ANNULÉ') : on lit une FENÊTRE glissante de texte après
+    l'image plutôt qu'un nœud isolé, et un badge 'annul' avant/après la date
+    donne le statut."""
     cfg = SOURCES[nom]
-    soup = BeautifulSoup(_get_rendu(cfg["url"], r"20\d\d"), "html.parser")
+    # 'or ""' : BeautifulSoup(None) plante avec un message vague ('NoneType
+    # has no len()'), on veut rester sur une page vide sans traceback.
+    soup = BeautifulSoup(_get_rendu(cfg["url"], r"20\d\d") or "", "html.parser")
     evenements, vus = [], set()
     for img in soup.find_all("img"):
         titre = (img.get("alt") or "").strip()
         # alt = titre de l'événement ; on écarte les images d'interface.
         if not titre or len(titre) > 80 or titre.lower() in ("eden", "accueil", "logo", "menu"):
             continue
-        date_ev, node, essais = None, img.next_element, 0
-        while node is not None and date_ev is None and essais < 10:
+        # Fenêtre glissante de texte APRÈS l'image : le site découpe la carte
+        # en petits éléments ('sam.' / '12' / 'déc.' / '2026', badge 'ANNULÉ',
+        # heure '20h'...), un nœud isolé ne suffit plus à matcher la date.
+        vue, node, essais = [], img.next_element, 0
+        while node is not None and essais < 14:
             essais += 1
             if isinstance(node, NavigableString):
-                texte = re.sub(r"[\s_]+", " ", str(node)).strip()
+                morceau = re.sub(r"[\s_]+", " ", str(node)).strip()
             elif getattr(node, "name", None) == "img":
                 node = node.next_element
                 continue
             else:
-                texte = re.sub(r"[\s_]+", " ", node.get_text(" ", strip=True)).strip()
-            m = re.match(r"^(?:lun|mar|mer|jeu|ven|sam|dim)\.?\s+(\d{1,2})\s+"
-                         r"([a-zéûôà.]+)\.?\s*(\d{4})?\s*$", texte, re.IGNORECASE)
-            if m and (mois := mois_depuis(m.group(2))):
-                jour = int(m.group(1))
-                try:
-                    date_ev = date(int(m.group(3)) if m.group(3)
-                                   else annee_par_defaut(jour, mois), mois, jour)
-                except ValueError:
-                    date_ev = None
+                morceau = re.sub(r"[\s_]+", " ", node.get_text(" ", strip=True)).strip()
+            if morceau:
+                vue.append(morceau)
             node = node.next_element
+        texte_vue = " ".join(vue)
+        m = re.search(r"(?:lun|mar|mer|jeu|ven|sam|dim)\.?\s+(\d{1,2})\s+"
+                      r"([a-zéûôà]+)\.?\s*(\d{4})?", texte_vue, re.IGNORECASE)
+        date_ev = None
+        if m and (mois := mois_depuis(m.group(2))):
+            jour = int(m.group(1))
+            try:
+                date_ev = date(int(m.group(3)) if m.group(3)
+                               else annee_par_defaut(jour, mois), mois, jour)
+            except ValueError:
+                date_ev = None
         if date_ev is None:
             continue
+        # Heure affichée sur la carte ('20h', '19h30', '17h'), juste après la
+        # date dans la fenêtre ; badge 'ANNULÉ' avant ou après la date.
+        heure = ""
+        m_h = re.search(r"\b(\d{1,2})\s*h\s*(\d{2})?\b", texte_vue[m.end():])
+        if m_h:
+            heure = f"{int(m_h.group(1)):02d}:{m_h.group(2) or '00'}"
+        avant = []
+        prec = img.previous_element
+        while prec is not None and len(avant) < 3:
+            avant.append(str(prec) if isinstance(prec, NavigableString)
+                         else prec.get_text(" ", strip=True))
+            prec = prec.previous_element
+        statut = "Annulé" if re.search(r"annul", texte_vue[:m.start()] + " " + " ".join(avant),
+                                       re.IGNORECASE) else ""
         cle = (date_ev.isoformat(), titre.lower())
         if cle in vus:
             continue
@@ -1525,7 +1611,8 @@ def scraper_eden(nom: str = "Eden Sausheim") -> list[dict]:
         a_lien = img.find_parent("a")
         url_ev = urljoin(cfg["url"], a_lien["href"]) if a_lien and a_lien.get("href") else ""
         evenements.append(_evenement(
-            nom, cfg, titre, titre, date_ev, "",
+            nom, cfg, titre, titre, date_ev, heure,
+            statut=statut,
             image=_nettoyer_img(img, cfg["url"]), url_evenement=url_ev))
 
 
@@ -2915,7 +3002,12 @@ def scraper_seeyousoon(nom: str = "See You Soon") -> list[dict]:
     noms_speakers = {}
     evenements, vus = [], set()
     for page in (1, 2, 3, 4, 5, 6):
-        items = _get_json(f"{base}?per_page=50&page={page}")
+        try:
+            items = _get_json(f"{base}?per_page=50&page={page}")
+        except requests.RequestException:
+            # L'API WordPress renvoie une 400 au-delà de la dernière page :
+            # c'est simplement la fin du listing, on arrête proprement.
+            break
         if not isinstance(items, list) or not items:
             break
         for item in items:
@@ -3097,4 +3189,7 @@ def collecter_toutes_sources() -> list[dict]:
                 evenements += trouves
             except Exception as erreur:  # une salle en échec ne bloque pas les autres
                 print(f"[collecte] {nom_cfg} : ÉCHEC ({erreur})")
+                # Trace complète : sans elle, un message vague ('NoneType has
+                # no len()') ne dit pas LA ligne en cause.
+                traceback.print_exc()
     return evenements
