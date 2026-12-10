@@ -4,14 +4,52 @@ import re
 from datetime import date, timedelta
 
 from notion_sync import Notion
-from normalize import empreinte_artistes, noms_artistes, normaliser, similarite
-from sources import collecter_toutes_sources, enrichir_avec_fiches
+from normalize import (empreinte_artistes, noms_artistes, normaliser,
+                       similarite, tete_affiche)
+from sources import (collecter_toutes_sources, enrichir_avec_fiches,
+                     lieu_canonique, rang_source)
 from config import SEUIL_SIMILARITE, SOURCES
 
 
 def premier_artiste(ev: dict) -> str:
     noms = noms_artistes(ev["artistes_brut"])
     return normaliser(noms[0]) if noms else ""
+
+
+def fusionner_sources(evenements: list[dict]) -> list[dict]:
+    """Un même concert annoncé par plusieurs sources (Zénith + Label LN +
+    See You Soon...) ne doit donner qu'une ligne Notion : champs de la source
+    la plus fiable, complétés par les autres ; toutes les origines sont
+    retenues ('_sources', écrites dans la colonne Source multi-select).
+    Identité : même date + même tête d'affiche + même salle canonique."""
+    groupes: dict[tuple, dict] = {}
+    resultat: list[dict] = []
+    for ev in evenements:
+        tete, _ = tete_affiche(ev.get("titre") or ev["artistes_brut"])
+        cle = (ev["date"], normaliser(tete or ev["artistes_brut"]),
+               normaliser(lieu_canonique(ev.get("lieu") or "",
+                                         {"lieu": ""})["lieu"] or ev.get("lieu") or ""))
+        if not cle[1]:
+            resultat.append(ev)  # pas de titre : pas de fusion possible
+            continue
+        meilleur = groupes.get(cle)
+        if meilleur is None:
+            groupes[cle] = ev
+            continue
+        # La source la plus fiable fournit l'identité et ses champs ; les
+        # vides sont complétés par l'autre source.
+        if rang_source(ev["source"]) < rang_source(meilleur["source"]):
+            meilleur, ev = ev, meilleur
+            groupes[cle] = meilleur
+        for champ in ("heure", "prix", "description", "url_billetterie",
+                      "url_evenement", "image", "genres", "categorie",
+                      "statut_billetterie", "complement", "artistes_brut"):
+            if not meilleur.get(champ) and ev.get(champ):
+                meilleur[champ] = ev[champ]
+        meilleur["_sources"] = list(dict.fromkeys(
+            (meilleur.get("_sources") or [meilleur["source"]])
+            + (ev.get("_sources") or [ev["source"]])))
+    return resultat + list(groupes.values())
 
 
 def trouver_correspondance(ev: dict, lignes: list[dict]):
@@ -70,6 +108,14 @@ def main():
                   f"au-delà de l'horizon de {horizon} jours de {ev['source']} "
                   "(ancienne édition probable).")
             evenements.remove(ev)
+
+    # Un même concert annoncé par plusieurs sources (Zénith + Label LN +
+    # See You Soon...) : une seule ligne, champs de la source la plus fiable.
+    avant_fusion = len(evenements)
+    evenements = fusionner_sources(evenements)
+    if len(evenements) < avant_fusion:
+        print(f"[collecte] {avant_fusion - len(evenements)} doublon(s) "
+              "inter-sources fusionné(s).")
 
     # Complément automatique : pour les événements dont le listing ne donne
     # pas prix / description / billetterie / visuel / statut, on lit leur
@@ -145,6 +191,26 @@ def main():
                     # On n'écrit l'Heure que si le scraping en a trouvé une :
                     # jamais de vidage d'une Heure remplie à la main.
                     champs.add("🟢 Heure")
+                # Origines : la ligne accumule toutes ses sources (multi-select).
+                sources_ligne = list(ligne.get("sources") or [])
+                if ligne.get("source") and ligne.get("source") not in sources_ligne:
+                    sources_ligne.append(ligne["source"])
+                ev["_sources"] = list(dict.fromkeys(sources_ligne + [ev["source"]]))
+                # Arbitrage de fiabilité : une source moins fiable n'écrase pas
+                # le contenu (lien, billetterie, prix, description, groupes)
+                # d'une ligne portée par une source plus fiable ; elle complète
+                # seulement les champs vides. Date, heure, lieu, ville, statut
+                # et catégorie restent suivis (des faits, pas des avis).
+                moins_fiable = (rang_source(ev["source"])
+                                > min((rang_source(s) for s in sources_ligne), default=99))
+                if moins_fiable:
+                    for col, valeur in {"🟢 Lien événement": ligne.get("lien", ""),
+                                        "🟢 Billetterie": ligne.get("billetterie", ""),
+                                        "🟢 Prix": ligne.get("prix", ""),
+                                        "🟢 Description": ligne.get("description", ""),
+                                        "🟢 Groupes": ligne.get("groupes", "")}.items():
+                        if valeur:
+                            champs.discard(col)
                 # Étiquettes 'X modifiée' dans '🔵 Statut à vérifier'
                 # (multi-select) : une étiquette simple par colonne dont la
                 # valeur CHANGE réellement (réécrite à l'identique = silencieux).
@@ -157,24 +223,27 @@ def main():
                     etiquettes.append("Lieu modifié")
                 if normaliser(ev.get("ville") or "") != normaliser(ligne.get("ville", "")):
                     etiquettes.append("Ville modifiée")
-                if (ev.get("prix") or "") != ligne.get("prix", ""):
+                if (ev.get("prix") or "") != ligne.get("prix", "") and "🟢 Prix" in champs:
                     etiquettes.append("Prix modifié")
-                if (ev.get("url_billetterie") or "") != ligne.get("billetterie", ""):
+                if ((ev.get("url_billetterie") or "") != ligne.get("billetterie", "")
+                        and "🟢 Billetterie" in champs):
                     etiquettes.append("Billetterie modifiée")
-                if (ev.get("url_evenement") or "") != ligne.get("lien", ""):
+                if ((ev.get("url_evenement") or "") != ligne.get("lien", "")
+                        and "🟢 Lien événement" in champs):
                     etiquettes.append("Lien événement modifié")
                 if ev.get("categorie") and ev["categorie"] != ligne.get("categorie", ""):
                     etiquettes.append("Catégorie modifiée")
                 groupes_nouveaux = " ; ".join(
                     [g.strip() for g in re.split(r"\s+\+\s+", ev["artistes_brut"]) if g.strip()][:5])
-                if groupes_nouveaux and groupes_nouveaux != ligne.get("groupes", ""):
+                if (groupes_nouveaux and groupes_nouveaux != ligne.get("groupes", "")
+                        and "🟢 Groupes" in champs):
                     etiquettes.append("Groupes modifiés")
                 # Rappel 'annulé/report/complet' : 'À vérifier' sauf si la case
                 # vaut déjà 'Traité' ; retiré quand le doute est levé. Ne touche
                 # jamais 🟢 Statut ni 🔵 Validation.
                 manuels = [s for s in (ligne.get("a_verifier") or [])
                            if s in ("À vérifier", "Traité")]
-                doute = re.search(r"annul|cancel|report|complet",
+                doute = re.search(r"annul|cancel|report[ée]|complet",
                                   f"{ev.get('description', '')} {ev.get('complement', '')}", re.I)
                 if doute and not ev.get("statut_billetterie") and "Traité" not in manuels \
                         and "À vérifier" not in manuels:
