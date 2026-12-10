@@ -2838,7 +2838,6 @@ def scraper_gueulard(nom: str = "Gueulard Plus") -> list[dict]:
     return evenements
 
 
-@_avec_relais_si_vide
 # Catégories MEC de See You Soon considérées comme de la musique (sans
 # accents, minuscules). Humour, Stand-up, Spectacle, Emission : écartés.
 CATEGORIES_MUSIQUE_SY = {
