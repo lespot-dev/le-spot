@@ -217,8 +217,10 @@ SOURCES = {
     "See You Soon": {
         "nom": "See You Soon", "parseur": "seeyousoon",
         "url": "https://seeyousoon.info/billetterie/",
+        "api": "https://seeyousoon.info/wp-json/wp/v2/mec-events",
         # Salle de séance variable (Zénith Strasbourg, etc.) : déduite du slug
-        # de la fiche par le parseur ; ces valeurs servent de défaut.
+        # REST 'artiste-14-avril-2027-salle-ville', puis filtrée sur les
+        # grandes salles (SALLES_SEE_YOU_SOON). Défaut si salle inconnue :
         "lieu": "Strasbourg", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
     },
     "Label LN": {
@@ -278,4 +280,18 @@ LIEUX_CANONIQUES = {
     "eden": ("Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
     "peniche mecanique": ("La Péniche Mécanique", "Strasbourg, France", "67 – Bas-Rhin"),
     "nancy jazz pulsations": ("Nancy Jazz Pulsations", "Nancy, France", "54 – Meurthe-et-Moselle"),
+    # Variantes vues chez les producteurs (See You Soon, Label LN) : tout le
+    # monde doit retomber sur le MÊME nom canonique, sinon doublons de lignes.
+    "zenith europe": ("Zénith de Strasbourg Europe", "Strasbourg, France", "67 – Bas-Rhin"),
+    "zenith de strasbourg": ("Zénith de Strasbourg Europe", "Strasbourg, France", "67 – Bas-Rhin"),
+    "zenith grand nancy": ("Zénith de Nancy", "Maxéville, France", "54 – Meurthe-et-Moselle"),
+    "autre canal": ("L'Autre Canal", "Nancy, France", "54 – Meurthe-et-Moselle"),
+    "poirel": ("Salle Poirel", "Nancy, France", "54 – Meurthe-et-Moselle"),
+    "dome": ("Le Dôme", "Mutzig, France", "67 – Bas-Rhin"),
+    "grun": ("Espace Grün", "Cernay, France", "68 – Haut-Rhin"),
+    "edn": ("Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
+    "sinne": ("Théâtre de la Sinne", "Mulhouse, France", "68 – Haut-Rhin"),
+    "salamandre": ("La Salamandre", "Strasbourg, France", "67 – Bas-Rhin"),
+    # 'pierre mess' couvre 'Messmer' ET la faute 'Messner' (Saint-Avold).
+    "pierre mess": ("Centre Culturel Pierre Messmer", "Saint-Avold, France", "57 – Moselle"),
 }
