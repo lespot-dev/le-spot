@@ -194,6 +194,13 @@ def _evenement(nom_source: str, cfg: dict, titre: str, artistes_brut: str, date_
     Nettoyage global : entités HTML décodées, heure normalisée ('19h30' ->
     '19:30'), catégorie déduite des genres/description si le site n'en donne pas."""
     ou = lieu or {"lieu": cfg["lieu"], "ville": cfg["ville"], "departement": cfg.get("dept", "")}
+    # Canonisation GLOBALE des lieux : 'Zénith Europe' (See You Soon),
+    # 'Zenith Strasbourg' (Label LN) et 'Zénith de Strasbourg Europe' (Zénith)
+    # doivent donner la MÊME salle, sinon les doublons inter-sources ne se
+    # reconnaissent pas. Sans alias reconnu : la valeur d'origine.
+    ou = lieu_canonique(ou.get("lieu", ""),
+                        {"lieu": ou.get("lieu", ""), "ville": ou.get("ville", ""),
+                         "dept": ou.get("departement", cfg.get("dept", ""))})
     titre, artistes_brut = nettoyer_html(titre), nettoyer_html(artistes_brut)
     complement, description = nettoyer_html(complement), nettoyer_html(description)
     heure = heure_normale(heure)
@@ -493,7 +500,9 @@ def _statut_fiche(texte: str) -> str:
     # tout court l'emportait (The Ocean au Grillen noté Complet à tort).
     if re.search(r"bient[ôo]t\s+complet", texte, re.I):
         return "Bientôt complet"
-    if re.search(r"\breport[ée]e?s?\b", texte, re.I):
+    # 'reporté' avec accent obligatoire : 'Information report : les billets
+    # du 10 novembre restent valables' (Label LN) n'est PAS un report.
+    if re.search(r"\breport[ée](?:e?s)?\b", texte, re.I):
         return "Reporté"
     if re.search(r"((billet|place|ticket|entr[ée]e)s?[^.]{0,60}\bcomplet|\bcomplet\b[^.]{0,60}(billet|place|ticket|entr[ée]e)|[ée]puis[ée]e?|sold out)", texte, re.I):
         return "Complet"
@@ -699,7 +708,7 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
             bloc = (soup.find(id=re.compile(r"artdesc|description", re.I))
                     or soup.find(class_=re.compile(
                         r"about-us|short-description|product-details|event-details"
-                        r"|event-description", re.I)))
+                        r"|event-description|container_description|css-146c3p1", re.I)))
             if bloc is not None and 120 < len(bloc.get_text(" ", strip=True)):
                 ev["description"] = bloc.get_text(" ", strip=True)[:1000]
         if not ev.get("description"):
@@ -717,6 +726,14 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
             meta = soup.find("meta", attrs={"property": "og:image"})
             if meta and meta.get("content"):
                 ev["image"] = urljoin(ev["url_evenement"], meta["content"])
+        # Artistes manquants : bloc 'Artistes' des fiches MEC (See You Soon...),
+        # noms dans les <span class="mec-speaker-name">.
+        if not ev.get("artistes_brut"):
+            noms = [nettoyer_html(s.get_text(" ", strip=True))
+                    for s in soup.select(".mec-speaker-name")]
+            noms = [n for n in noms if n and n.lower() not in (ev.get("titre") or "").lower()]
+            if noms:
+                ev["artistes_brut"] = " + ".join(dict.fromkeys(noms))
         texte = soup.get_text(" ", strip=True)
         if not ev.get("heure"):
             ev["heure"] = _heure_fiche(texte)
@@ -2822,75 +2839,151 @@ def scraper_gueulard(nom: str = "Gueulard Plus") -> list[dict]:
 
 
 @_avec_relais_si_vide
+# Catégories MEC de See You Soon considérées comme de la musique (sans
+# accents, minuscules). Humour, Stand-up, Spectacle, Emission : écartés.
+CATEGORIES_MUSIQUE_SY = {
+    "concert", "rap", "metal", "rock", "pop", "electro", "reggae", "reggaeton",
+    "rnb", "folk", "soul", "world", "dancehall", "festival",
+}
+
+# Grandes salles gardées pour See You Soon : (mots à retrouver dans la fin du
+# slug, salle canonique, ville, département). Le slug REST se termine par
+# 'salle-ville' ('ultra-vomit-1er-octobre-2027-edn-sausheim').
+SALLES_SEE_YOU_SOON = [
+    ("zenith europe", "Zénith de Strasbourg Europe", "Strasbourg, France", "67 – Bas-Rhin"),
+    ("zenith strasbourg", "Zénith de Strasbourg Europe", "Strasbourg, France", "67 – Bas-Rhin"),
+    ("zenith grand nancy", "Zénith de Nancy", "Maxéville, France", "54 – Meurthe-et-Moselle"),
+    ("zenith nancy", "Zénith de Nancy", "Maxéville, France", "54 – Meurthe-et-Moselle"),
+    ("maison bleue", "La Maison Bleue", "Strasbourg, France", "67 – Bas-Rhin"),
+    ("pmc strasbourg", "PMC", "Strasbourg, France", "67 – Bas-Rhin"),
+    ("palais des congres strasbourg", "PMC", "Strasbourg, France", "67 – Bas-Rhin"),
+    ("point d eau", "Le Point d'Eau", "Ostwald, France", "67 – Bas-Rhin"),
+    ("point deau", "Le Point d'Eau", "Ostwald, France", "67 – Bas-Rhin"),
+    ("dome mutzig", "Le Dôme", "Mutzig, France", "67 – Bas-Rhin"),
+    ("galaxie amneville", "Le Galaxie", "Amnéville, France", "57 – Moselle"),
+    ("autre canal", "L'Autre Canal", "Nancy, France", "54 – Meurthe-et-Moselle"),
+    ("poirel", "Salle Poirel", "Nancy, France", "54 – Meurthe-et-Moselle"),
+    ("espace grun", "Espace Grün", "Cernay, France", "68 – Haut-Rhin"),
+    ("edn sausheim", "Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
+    ("dolfus noack", "Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
+    ("eden sausheim", "Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
+    ("parc des expositions colmar", "Parc des Expositions", "Colmar, France", "68 – Haut-Rhin"),
+    ("sinne mulhouse", "Théâtre de la Sinne", "Mulhouse, France", "68 – Haut-Rhin"),
+    ("pierre messmer", "Centre Culturel Pierre Messmer", "Saint-Avold, France", "57 – Moselle"),
+    ("pierre messner", "Centre Culturel Pierre Messmer", "Saint-Avold, France", "57 – Moselle"),
+    ("salamandre", "La Salamandre", "Strasbourg, France", "67 – Bas-Rhin"),
+    ("noumatrouff", "Le Noumatrouff", "Mulhouse, France", "68 – Haut-Rhin"),
+    ("arenes metz", "Les Arènes de Metz", "Metz, France", "57 – Moselle"),
+    ("laiterie", "La Laiterie Strasbourg", "Strasbourg, France", "67 – Bas-Rhin"),
+]
+
+MOIS_SLUG = {"janvier": 1, "fevrier": 2, "mars": 3, "avril": 4, "mai": 5, "juin": 6,
+             "juillet": 7, "aout": 8, "septembre": 9, "octobre": 10, "novembre": 11,
+             "decembre": 12}
+
+
 def scraper_seeyousoon(nom: str = "See You Soon") -> list[dict]:
-    """See You Soon (producteur strasbourgeois), site WordPress/Elementor
-    refait : carte = image-lien /evenement/<slug>, catégories (Concert, Rap...),
-    titre en h3/h4 lié, placement ('Informations placement Libre assis'),
-    éventuel 'Complet', date '11 décembre 2026', 'Salle | Ville', puis lien
-    Billetterie/Revente (ticketmaster, weezevent, reelax...). Tout est dans le
-    listing : pas de relecture de fiche."""
+    """See You Soon (producteur strasbourgeois) : API REST WordPress (type
+    d'événements MEC), plus robuste que la page rendue et son bouton
+    'Afficher plus' (ici, pagination JSON). Chaque item porte le titre, la
+    description HTML (content.rendered), les catégories (Concert, Rap,
+    Humour...), les artistes (mec_speaker) et un slug
+    'artiste-14-avril-2027-salle-ville' qui donne la date et la salle.
+    Seules les grandes salles listées (SALLES_SEE_YOU_SOON) sont gardées ;
+    horaire, prix, billetterie et visuel sont lus sur la fiche par
+    l'enrichissement."""
     cfg = SOURCES[nom]
-    mots = mots_image(cfg)
-    soup = BeautifulSoup(_get_rendu(cfg["url"], r"/evenement/[a-z0-9-]+"),
-                         "html.parser")
-    titres = [t for t in soup.find_all(["h3", "h4"])
-              if t.find("a", href=re.compile(r"/evenement/"))]
+    base = cfg.get("api", "https://seeyousoon.info/wp-json/wp/v2/mec-events")
+    # Catégories MEC : ids -> noms (1 seule page : moins de 30 catégories).
+    cats = {}
+    try:
+        for c in _get_json("https://seeyousoon.info/wp-json/wp/v2/mec_category?per_page=100"):
+            if isinstance(c, dict) and c.get("id") is not None:
+                cats[c["id"]] = c.get("name", "")
+    except Exception:
+        pass  # pas de filtre par catégorie si l'API refuse : le filtre salles reste
+    noms_speakers = {}
     evenements, vus = [], set()
-    for t_el in titres:
-        a_titre = t_el.find("a", href=re.compile(r"/evenement/"))
-        titre = t_el.get_text(" ", strip=True)
-        if not titre or a_titre is None:
-            continue
-        url_ev = urljoin(cfg["url"], a_titre["href"])
-        avant, apres = _textes_bornes(t_el, None, None, avant=4, apres=6)
-        # Catégorie la plus proche avant le titre ('Rap', 'Concert'...).
-        genre = avant[0] if avant else ""
-        if genre and re.match(r"^(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|"
-                              r"lun|mar|mer|jeu|ven|sam|dim)\b", genre, re.IGNORECASE):
-            genre = ""
-        date_ev = None
-        for l in apres:
-            m = re.match(r"^(\d{1,2})\s+([a-zéûôà]+)\s+(20\d\d)\s*$", l, re.IGNORECASE)
-            if m and (mois := mois_depuis(m.group(2))):
-                try:
-                    date_ev = date(int(m.group(3)), mois, int(m.group(1)))
-                except ValueError:
-                    date_ev = None
-                break
-        if date_ev is None:
-            continue
-        statut = "Complet" if any(l.lower() == "complet" for l in apres) else ""
-        # 'La Laiterie | Strasbourg' : salle | ville.
-        lieu = None
-        l_lieu = next((l for l in apres if " | " in l), "")
-        if l_lieu:
-            salle_txt, _, ville_txt = l_lieu.partition(" | ")
-            ville_txt = ville_txt.strip()
-            lieu = {"lieu": salle_txt.strip(),
-                    "ville": (f"{ville_txt}, France"
-                              if ville_txt and "france" not in ville_txt.lower()
-                              else ville_txt),
-                    "departement": ""}
-        cle = (date_ev.isoformat(), normaliser(titre), (lieu or {}).get("lieu", ""))
-        if cle in vus:
-            continue
-        vus.add(cle)
-        # Lien Billetterie/Revente qui suit la carte, avant la carte suivante.
-        url_bil = ""
-        node = t_el.next_element
-        while node is not None and getattr(node, "name", "") not in ("h3", "h4"):
-            if (getattr(node, "name", "") == "a" and node.get("href")
-                    and re.search(r"billetterie|revente|tickets?",
-                                  node.get_text(" ", strip=True), re.I)):
-                url_bil = urljoin(cfg["url"], node["href"])
-                break
-            node = node.next_element
-        evenements.append(_evenement(
-            nom, cfg, titre, titre, date_ev, "",
-            categorie=detecter_categorie(genre), genres=genre, statut=statut,
-            lieu=lieu, image=_img_avant(t_el, cfg["url"], mots=mots),
-            url_evenement=url_ev, url_billetterie=url_bil))
+    for page in (1, 2, 3, 4, 5, 6):
+        items = _get_json(f"{base}?per_page=50&page={page}")
+        if not isinstance(items, list) or not items:
+            break
+        for item in items:
+            slug = item.get("slug") or ""
+            m = re.search(r"(?:^|-)(\d{1,2}|1er)-(" + "|".join(MOIS_SLUG) + r")-(20\d\d)-(.+)$", slug)
+            if not m:
+                continue  # pages d'artistes, événements sans date dans le slug
+            jour = 1 if m.group(1) == "1er" else int(m.group(1))
+            try:
+                date_ev = date(int(m.group(3)), MOIS_SLUG[m.group(2)], jour)
+            except ValueError:
+                continue
+            fin = re.sub(r"[^a-z0-9]+", " ", sans_accents(m.group(4))).strip()
+            # 'all(... in fin.split())' : chaque mot de la salle doit être
+            # présent ('parc des expositions colmar' -> 'parc ... colmar').
+            salle_trouvee = next((s for s in SALLES_SEE_YOU_SOON
+                                  if all(mot in fin.split() for mot in s[0].split())), None)
+            if salle_trouvee is None:
+                continue  # salle hors périmètre
+            _, salle, ville, dept = salle_trouvee
+            titre = nettoyer_html((item.get("title") or {}).get("rendered") or "")
+            if not titre or not re.search(r"[a-zà-ÿ]", titre, re.IGNORECASE):
+                continue
+            cle = (date_ev.isoformat(), normaliser(titre), normaliser(salle))
+            if cle in vus:
+                continue
+            vus.add(cle)
+            # Catégories MEC : ids -> noms ; on ne garde que la musique.
+            noms_cats = [cats.get(c, c) if isinstance(c, str) else cats.get(c, "")
+                         for c in (item.get("mec_category") or [])]
+            noms_cats = [c for c in noms_cats if c]
+            if noms_cats and not any(sans_accents(c).lower() in CATEGORIES_MUSIQUE_SY
+                                     for c in noms_cats):
+                print(f" [seeyousoon] écarté (hors musique : {', '.join(noms_cats)}) : {titre}")
+                continue
+            genres = ", ".join(dict.fromkeys(noms_cats))
+            # Description : le content REST est le vrai texte de présentation.
+            description = re.sub(r"<[^>]+>", " ",
+                                 (item.get("content") or {}).get("rendered") or "")
+            description = nettoyer_html(re.sub(r"\s+", " ", description)).strip()
+            # Groupes : les artistes du MEC (mec_speaker), par leur nom.
+            artistes = []
+            for sid in (item.get("mec_speaker") or []):
+                if sid not in noms_speakers:
+                    try:
+                        sp = _get_json(f"https://seeyousoon.info/wp-json/wp/v2/mec_speaker/{sid}")
+                        noms_speakers[sid] = nettoyer_html((sp.get("title") or {}).get("rendered") or "")
+                    except Exception:
+                        noms_speakers[sid] = ""
+                nom_sp = noms_speakers[sid]
+                if nom_sp and nom_sp.lower() not in titre.lower():
+                    artistes.append(nom_sp)
+            artistes_brut = " + ".join(dict.fromkeys(artistes)) if artistes else titre
+            evenements.append(_evenement(
+                nom, cfg, titre, artistes_brut, date_ev, "",
+                categorie=detecter_categorie(genres), genres=genres,
+                description=description,
+                lieu={"lieu": salle, "ville": ville, "departement": dept},
+                url_evenement=item.get("link") or ""))
     return evenements
+
+
+# Fiabilité des sources pour arbitrer les doublons inter-sources (la 1re est
+# la plus fiable) : les sites de salles d'abord (info venue de la salle elle-
+# même), les producteurs multi-salles ensuite (fiches parfois moins à jour).
+FIABILITE = [
+    "Laiterie", "Zénith Strasbourg", "Zénith Nancy", "Galaxie Amnéville",
+    "Arènes de Metz", "Grillen", "Point d'Eau", "Maison Bleue", "Molodoï",
+    "Halle Verrière", "Noumatrouff", "Dominicains", "Tanzmatten", "La Grenze",
+    "Choucrouterie", "Z7 Pratteln", "PMC Strasbourg", "Marché Off", "Zone51",
+    "Espace Django", "Salle Europe", "Illiade", "L'Autre Canal", "Gueulard Plus",
+    "Eden Sausheim", "Headbang", "See You Soon", "Label LN",
+]
+
+
+def rang_source(nom: str) -> int:
+    """Position dans l'ordre de fiabilité (hors liste : la moins fiable)."""
+    return FIABILITE.index(nom) if nom in FIABILITE else len(FIABILITE)
 
 
 # Départements des villes suivies sur les tournées Label LN (lieu = la ville,
