@@ -2910,7 +2910,6 @@ def scraper_autrecanal(nom: str = "Autre Canal") -> list[dict]:
     return evenements
 
 
-@_avec_relais_si_vide
 # Genres affichés par le site du Gueulard Plus (taxonomy du filtre, déjà
 # normalisés) : ces lignes-là sont des styles, jamais des titres.
 GENRES_GUEULARD = {
@@ -2936,6 +2935,7 @@ GENRES_GUEULARD = {
 }
 
 
+@_avec_relais_si_vide
 def scraper_gueulard(nom: str = "Le Gueulard Plus") -> list[dict]:
     """Le Gueulard Plus (Nilvange), site refait (Supersoniks) : cartes
     <a href=/agenda/<slug>> dont le texte enchaîne jour ('Jeu.'), numéro
@@ -3001,7 +3001,10 @@ def scraper_gueulard(nom: str = "Le Gueulard Plus") -> list[dict]:
                                         re.I) else ""
         evenements.append(_evenement(
             nom, cfg, titre, artistes_brut, date_ev, heure,
-            genres=" ".join(suite), statut=statut,
+            # pas de genres exploitables sur ce site : lignes de styles
+            # écartées plus haut, la catégorie se déduit du titre dans
+            # _evenement.
+            genres="", statut=statut,
             image=image, url_evenement=urljoin(cfg["url"], carte["href"])))
     return evenements
 
