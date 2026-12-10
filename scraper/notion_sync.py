@@ -80,10 +80,21 @@ class Notion:
                 {"name": "Écarté"},
             ]}}
         if "🟢 Source" not in existantes and "Source" not in existantes:
-            patch["🟢 Source"] = {"select": {"options": [
-                {"name": "Laiterie"}, {"name": "Molodoï"},
-                {"name": "Grillen"}, {"name": "Noumatrouff"},
-            ]}}
+            patch["🟢 Source"] = {"multi_select": {}}
+        elif existantes.get("🟢 Source", {}).get("type") == "select":
+            # Passage en sélection multiple : un concert peut être annoncé par
+            # plusieurs sources (Zénith + Label LN + See You Soon) ; chaque
+            # origine reste visible sur la ligne. Tentative séparée et non
+            # bloquante : si Notion refuse, à faire à la main (menu colonne).
+            try:
+                rep = self.session.patch(
+                    f"{API}/databases/{self.db}",
+                    json={"properties": {"🟢 Source": {"multi_select": {}}}})
+                rep.raise_for_status()
+                print("[notion] colonne Source passée en sélection multiple.")
+            except requests.RequestException:
+                print("[notion] Source n'a pas pu être convertie en multi-select "
+                      "automatiquement : changer le type de la colonne à la main.")
         if "🟢 Département / Pays" not in existantes and "Département / Pays" not in existantes:
             patch["🟢 Département / Pays"] = {"rich_text": {}}
         if not any(k in existantes for k in ("🟢 Lien événement", "Lien source", "🟢 Lien source")):
@@ -177,6 +188,7 @@ class Notion:
                     "image": (props.get("🔵 Image / visuel") or {}).get("url") or "",
                     "validation": self._select(props.get("🔵 Validation")),
                     "source": self._select(props.get("🟢 Source")),
+                    "sources": self._multi(props.get("🟢 Source")),
                     "heure": self._texte(props.get("🟢 Heure")),
                     "lieu": self._texte(props.get("🟢 Lieu / Salle")),
                     "ville": self._texte(props.get("🟢 Ville / Pays")),
@@ -184,6 +196,7 @@ class Notion:
                     "billetterie": (props.get("🟢 Billetterie") or {}).get("url") or "",
                     "lien": (props.get("🟢 Lien événement") or {}).get("url") or "",
                     "groupes": self._texte(props.get("🟢 Groupes")),
+                    "description": self._texte(props.get("🟢 Description")),
                     "categorie": self._select(props.get("🟢 Catégorie")),
                     "a_verifier": [s.get("name", "") for s in
                                    ((props.get("🔵 Statut à vérifier") or {})
@@ -248,7 +261,10 @@ class Notion:
             "🟢 Ville / Pays": {"rich_text": [{"text": {"content": ev.get("ville", "")}}]},
             "🟢 Type": {"select": {"name": ev.get("type", "Concert")}},
             "🔵 Validation": {"select": {"name": ev.get("validation", "À vérifier")}},
-            "🟢 Source": {"select": {"name": ev.get("source", "")}},
+            "🟢 Source": {"multi_select": [
+                {"name": s} for s in dict.fromkeys(
+                    (ev.get("_sources") or ([ev["source"]] if ev.get("source") else [])))
+                if s]},
         }
         # Horaire dans une colonne séparée ('20:30') ; vide -> champ vidé.
         proprietes["🟢 Heure"] = {"rich_text": ([{"text": {"content": heure}}] if heure else [])}
@@ -314,6 +330,17 @@ class Notion:
         if not select:
             return ""
         return select.get("name", "")
+
+    @staticmethod
+    def _multi(prop) -> list:
+        """Noms d'une propriété Source (multi_select, ou ancien select) -> liste."""
+        if not prop:
+            return []
+        if prop.get("multi_select"):
+            return [s.get("name", "") for s in prop["multi_select"] if s.get("name")]
+        if prop.get("select"):
+            return [prop["select"].get("name", "")] if prop["select"].get("name") else []
+        return []
 
     @staticmethod
     def _date_debut(prop) -> str:
