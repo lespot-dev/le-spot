@@ -75,7 +75,7 @@ SOURCES = {
     "Halle Verrière": {
         "nom": "Halle Verrière", "parseur": "halle_verriere",
         "url": "https://halle-verriere.fr/programmation/?type=musique+musique-art",
-        "lieu": "La Halle Verrière", "ville": "Stiring-Wendel, France", "dept": "57 – Moselle",
+        "lieu": "La Halle Verrière", "ville": "Meisenthal, France", "dept": "57 – Moselle",
     },
     "Eden Sausheim": {
         "nom": "Eden Sausheim", "parseur": "eden",
@@ -84,7 +84,7 @@ SOURCES = {
     },
     "Tanzmatten": {
         "nom": "Tanzmatten", "parseur": "tanzmatten",
-        "url": "https://www.tanzmatten.fr/saison-culturelle/la-programmation",
+        "url": "https://tanzmatten-billetterie.mapado.com/",
         "lieu": "Les Tanzmatten", "ville": "Sélestat, France", "dept": "67 – Bas-Rhin",
     },
     "Molodoï": {
@@ -258,7 +258,7 @@ LIEUX_CANONIQUES = {
     "maison bleue": ("La Maison Bleue", "Strasbourg, France", "67 – Bas-Rhin"),
     "tanzmatten": ("Les Tanzmatten", "Sélestat, France", "67 – Bas-Rhin"),
     "django": ("Espace Django", "Strasbourg, France", "67 – Bas-Rhin"),
-    "halle verriere": ("La Halle Verrière", "Stiring-Wendel, France", "57 – Moselle"),
+    "halle verriere": ("La Halle Verrière", "Meisenthal, France", "57 – Moselle"),
     "point d'eau": ("Le Point d'Eau", "Ostwald, France", "67 – Bas-Rhin"),
     # Pas d'alias 'zone51' : Zone51 est l'association, pas une salle.
     "salle europe": ("Salle Europe", "Colmar, France", "68 – Haut-Rhin"),
