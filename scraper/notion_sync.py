@@ -205,9 +205,11 @@ class Notion:
                     "page_id": item["id"],
                     "titre": titre,
                     "premier": normaliser(noms[0]) if noms else "",
-                    # Tous les noms normalisés : passe 'artistes' du
-                    # dédoublonnage (titres de tournée Label LN vs noms d'artistes).
-                    "noms": [normaliser(x) for x in noms],
+                    # Artistes aplatis en mots normalisés : la passe
+                    # 'artistes' du dédoublonnage compare mot à mot
+                    # ('bernard lavilliers tour' d'une source vs
+                    # 'bernard lavilliers' de l'autre)
+                    "noms": [w for x in noms for w in normaliser(x).split()],
                     "date": self._date_debut(props.get("🟢 Date")),
                     "lieu_norm": normaliser(self._texte(props.get("🟢 Lieu / Salle"))),
                     "empreinte": empreinte_artistes(titre),
