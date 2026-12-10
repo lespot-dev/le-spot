@@ -209,8 +209,8 @@ SOURCES = {
         "url": "https://lautrecanalnancy.fr/agenda",
         "lieu": "L'Autre Canal", "ville": "Nancy, France", "dept": "54 – Meurthe-et-Moselle",
     },
-    "Gueulard Plus": {
-        "nom": "Gueulard Plus", "parseur": "gueulard",
+    "Le Gueulard Plus": {
+        "nom": "Le Gueulard Plus", "parseur": "gueulard",
         "url": "https://legueulardplus.fr/agenda?category=87&intensite=All",
         "lieu": "Le Gueulard Plus", "ville": "Nilvange, France", "dept": "57 – Moselle",
     },
