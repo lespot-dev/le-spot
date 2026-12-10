@@ -28,6 +28,7 @@ RENOMMAGES = {
     "🟢 Lien source": "🟢 Lien événement",
     "Lien agenda": "🟢 Lien Google Agenda",
     "🟢 Lien agenda": "🟢 Lien Google Agenda",
+    "🔵 Statut à vérifier": "🔵 Modifications à vérifier",
     "Commentaires / Notes": "🔵 Commentaires / Notes",
     "Lien Deezer / Playlist": "🔵 Lien Deezer / Playlist",
     "Image / visuel": "🔵 Image / visuel",
@@ -121,18 +122,42 @@ class Notion:
             patch["🟢 Heure"] = {"rich_text": {}}  # horaire séparé de la date
         if "🟢 Groupes" not in existantes:
             patch["🟢 Groupes"] = {"rich_text": {}}  # 'A ; B ; C' (fléchage Artistes)
-        if "🔵 Statut à vérifier" not in existantes:
-            patch["🔵 Statut à vérifier"] = {"multi_select": {"options": [
-                {"name": "À vérifier"}, {"name": "Traité"},
+        # Existe déjà sous l'ancien nom '🔵 Statut à vérifier' ? Le
+        # renommage est dans RENOMMAGES ; ici on ne crée que si AUCUN des
+        # deux noms n'existe, sinon doublon de colonne.
+        if "🔵 Modifications à vérifier" not in existantes \
+                and "🔵 Statut à vérifier" not in existantes:
+            patch["🔵 Modifications à vérifier"] = {"multi_select": {"options": [
+                {"name": "Statut à vérifier"}, {"name": "Traité"},
             ]}}
-        elif existantes["🔵 Statut à vérifier"].get("type") == "select":
-            # Passage en sélection multiple : une étiquette simple par colonne
-            # modifiée par un script ('Date modifiée', 'Prix modifié'...).
-            patch["🔵 Statut à vérifier"] = {"multi_select": {}}
+        elif existantes.get("🔵 Statut à vérifier", {}).get("type") == "select":
+            # Renommage + passage en sélection multiple EN UN SEUL appel :
+            # une étiquette simple par colonne modifiée par un script
+            # ('Date modifiée', 'Prix modifié'...).
+            patch["🔵 Statut à vérifier"] = {"name": "🔵 Modifications à vérifier",
+                                             "multi_select": {}}
         if patch:
             rep = self.session.patch(f"{API}/databases/{self.db}", json={"properties": patch})
             rep.raise_for_status()
             print("[notion] structure mise à jour (renommages + colonnes).")
+        # L'option 'À vérifier' de cette colonne devient 'Statut à vérifier'
+        # (même id : les cases déjà remplies suivent le renommage). Non
+        # bloquant : en cas d'échec, Notion recréera l'option à l'écriture.
+        col_verif = (existantes.get("🔵 Modifications à vérifier")
+                     or existantes.get("🔵 Statut à vérifier") or {})
+        for opt in (col_verif.get("multi_select") or {}).get("options", []):
+            if opt.get("name") == "À vérifier":
+                try:
+                    rep = self.session.patch(
+                        f"{API}/databases/{self.db}",
+                        json={"properties": {"🔵 Modifications à vérifier": {
+                            "multi_select": {"options": [
+                                {"id": opt["id"], "name": "Statut à vérifier"}]}}}})
+                    rep.raise_for_status()
+                    print("[notion] option 'À vérifier' renommée 'Statut à vérifier'.")
+                except requests.RequestException:
+                    print("[notion] renommage de l'option 'À vérifier' ignoré (non bloquant).")
+                break
         # Colonnes remplacées ou abandonnées : on les supprime automatiquement.
         # - Groupe 1-5 -> la colonne unique '🟢 Groupes' ('A ; B ; C') ;
         # - Lien Deezer 1-5 -> les pages artiste seront récupérées par le site
@@ -180,6 +205,9 @@ class Notion:
                     "page_id": item["id"],
                     "titre": titre,
                     "premier": normaliser(noms[0]) if noms else "",
+                    # Tous les noms normalisés : passe 'artistes' du
+                    # dédoublonnage (titres de tournée Label LN vs noms d'artistes).
+                    "noms": [normaliser(x) for x in noms],
                     "date": self._date_debut(props.get("🟢 Date")),
                     "lieu_norm": normaliser(self._texte(props.get("🟢 Lieu / Salle"))),
                     "empreinte": empreinte_artistes(titre),
@@ -199,7 +227,7 @@ class Notion:
                     "description": self._texte(props.get("🟢 Description")),
                     "categorie": self._select(props.get("🟢 Catégorie")),
                     "a_verifier": [s.get("name", "") for s in
-                                   ((props.get("🔵 Statut à vérifier") or {})
+                                   ((props.get("🔵 Modifications à vérifier") or {})
                                     .get("multi_select") or [])],
                 })
             if not donnees.get("has_more"):
@@ -298,18 +326,19 @@ class Notion:
         if ev.get("complement"):
             # 'Tribute to...', 'OVERTURE feat. ...' : précieux pour la suite.
             proprietes["🔵 Commentaires / Notes"] = {"rich_text": [{"text": {"content": ev["complement"]}}]}
-        # '🔵 Statut à vérifier' en multi-select : statuts manuels ('À
-        # vérifier', 'Traité') + une étiquette simple par colonne modifiée par
-        # un script (liste ev['_verifier'] fournie par la fusion ; sans elle,
-        # règle du doute description/complément pour les nouvelles lignes).
+        # '🔵 Modifications à vérifier' en multi-select : statuts manuels
+        # ('Statut à vérifier', 'Traité') + une étiquette simple par colonne
+        # modifiée par un script (liste ev['_verifier'] fournie par la fusion ;
+        # sans elle, règle du doute description/complément pour les nouvelles
+        # lignes).
         if "_verifier" in ev:
             etats = list(ev["_verifier"])
         else:
-            etats = (["À vérifier"]
+            etats = (["Statut à vérifier"]
                      if re.search(r"annul|cancel|report|complet",
                                   f"{ev.get('description', '')} {ev.get('complement', '')}",
                                   re.I) and not ev.get("statut_billetterie") else [])
-        proprietes["🔵 Statut à vérifier"] = {"multi_select": [{"name": s} for s in etats]}
+        proprietes["🔵 Modifications à vérifier"] = {"multi_select": [{"name": s} for s in etats]}
         return proprietes
 
     @staticmethod
