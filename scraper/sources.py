@@ -323,6 +323,11 @@ def _rendu_playwright(url: str, attente_ms: int = 2500, cliques: str = "") -> st
 
 _domaines_sans_relais: set[str] = set()  # secours échoué 3 fois de suite : on ne réessaie plus
 _domaines_navigateur: set[str] = set()  # GET direct déjà échoué : pages suivantes -> navigateur/relais directement
+# Domaines où le GET direct ne rend JAMAIS le contenu (agenda en JavaScript,
+# rendu selon la langue du serveur) : navigateur direct, dès le 1er appel.
+# Le navigateur Playwright rend en fr-FR : Mapado ne mélange plus de pages
+# anglaises (dates 'Wed, Feb 17, 2027') au listing français.
+_DOMAINES_NAVIGATEUR_FORCE: set[str] = {"tanzmatten-billetterie.mapado.com"}
 _echecs_secours: dict[str, int] = {}  # domaine -> échecs totaux consécutifs
 _dernier_relais = 0.0
 _etat_fetch = threading.local()  # par thread : sauter le GET direct (2e essai)
@@ -398,7 +403,8 @@ def _get_rendu(url: str, motif: str = "", cliques: str = "") -> str:
     navigateur (listings qui chargent la suite en Ajax)."""
     domaine = re.search(r"https?://([^/]+)/", url)
     if (getattr(_etat_fetch, "sans_direct", False)
-            or (domaine and domaine.group(1) in _domaines_navigateur)):
+            or (domaine and domaine.group(1) in (_domaines_navigateur
+                                                 | _DOMAINES_NAVIGATEUR_FORCE))):
         return _rendu_secours(url, cliques)  # 2e essai ou domaine déjà vu en échec : secours uniquement
     try:
         brut = http_get(url, essais=1)
@@ -483,6 +489,10 @@ def _statut_fiche(texte: str) -> str:
     faux positifs ('programme complet')."""
     if re.search(r"\bannul[ée]e?s?\b", texte, re.I):
         return "Annulé"
+    # 'Bientôt complet' AVANT le test 'Complet' : sinon le mot 'complet'
+    # tout court l'emportait (The Ocean au Grillen noté Complet à tort).
+    if re.search(r"bient[ôo]t\s+complet", texte, re.I):
+        return "Bientôt complet"
     if re.search(r"\breport[ée]e?s?\b", texte, re.I):
         return "Reporté"
     if re.search(r"((billet|place|ticket|entr[ée]e)s?[^.]{0,60}\bcomplet|\bcomplet\b[^.]{0,60}(billet|place|ticket|entr[ée]e)|[ée]puis[ée]e?|sold out)", texte, re.I):
@@ -661,6 +671,21 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
     htmls = _fiches_parallele(urls_direct, max_workers=6)
     if urls_secours:
         htmls.update(_fiches_parallele(urls_secours, max_workers=6, motif=r"<"))
+    # Fiches restées vides (timeout, file navigateur partagée, relais en
+    # surcharge) : une seconde passe, sinon ces événements partent sans
+    # description, prix, image ni billetterie pour de bon.
+    rates = [ev for ev in a_voir if not htmls.get(ev["url_evenement"], "")]
+    if rates:
+        print(f"[fiches] {len(rates)} fiche(s) vide(s), nouvel essai...")
+        r_direct, r_secours = [], []
+        for ev in rates:
+            d = re.search(r"https?://([^/]+)/", ev["url_evenement"])
+            (r_secours if d and d.group(1) in _domaines_navigateur
+             else r_direct).append(ev["url_evenement"])
+        if r_direct:
+            htmls.update(_fiches_parallele(r_direct, max_workers=6))
+        if r_secours:
+            htmls.update(_fiches_parallele(r_secours, max_workers=6, motif=r"<"))
     for ev in a_voir:
         page_html = htmls.get(ev["url_evenement"], "")
         if not page_html:
@@ -875,7 +900,7 @@ def scraper_zenith(nom: str) -> list[dict]:
     # Badge 'Annulé'/'Reporté' : dans le lien de la carte (badge avant l'affiche)
     # ou juste à côté (liste détaillée) -> même slug dans les deux cas.
     statuts_carte = {}
-    for s in soup.find_all(string=re.compile(r"\b(annul|report)", re.I)):
+    for s in soup.find_all(string=re.compile(r"\b(?:annul[ée]e?s?|report[ée]e?s?)\b", re.I)):
         conteneur = s.parent
         lien = conteneur if getattr(conteneur, "name", "") == "a" else None
         if lien is None and getattr(conteneur, "name", "") in (None, "span", "strong", "em"):
@@ -1361,9 +1386,26 @@ def scraper_halle_verriere(nom: str = "Halle Verrière") -> list[dict]:
     # le 4e (le titre de secours, qu'on ne doit JAMAIS passer à _fiches_...).
     fiches = _fiches_parallele([u for _, _, u, _ in en_attente],
                                motif=r"titevt|genreevt|digitick")
+    # Le domaine passe par le navigateur (rendu séquentiel partagé par toutes
+    # les sources) : certaines fiches peuvent rester vides (départ de la file
+    # trop long) -> un 2e essai les récupère.
+    vides = [u for _, _, u, _ in en_attente if not fiches.get(u)]
+    if vides:
+        print(f" [hv] {len(vides)} fiche(s) vides, nouvel essai...")
+        fiches.update(_fiches_parallele(vides, motif=r"titevt|genreevt|digitick"))
     for date_ev, seances, url_ev, titre_carte in en_attente:
         brut = fiches.get(url_ev, "")
         if not brut:
+            # Fiche toujours injoignable : on garde la carte avec son titre
+            # de secours (sans genre/prix/billetterie) plutôt que d'écarter.
+            if not titre_carte:
+                continue
+            evenements.append(_evenement(
+                nom, cfg, titre_carte, titre_carte, date_ev, seances[0],
+                categorie="Concert", genres="Musique",
+                complement=f"Également à {' et '.join(seances[1:])}"
+                           if len(seances) > 1 else "",
+                url_evenement=url_ev))
             continue
         fiche = BeautifulSoup(brut, "html.parser")
         # Titre et artistes : spans .titarthome du h1 (le 1er est le titre,
@@ -1373,6 +1415,10 @@ def scraper_halle_verriere(nom: str = "Halle Verrière") -> list[dict]:
                  for s in fiche.select("h1 .titarthome")]
         spans = [s for s in spans if s
                  and not re.fullmatch(r"invit[ée]s?", s, re.IGNORECASE)]
+        # Le site duplique le span de l'artiste : dédup en gardant l'ordre
+        # ('Nena + Nena' -> 'Nena', '¿Who's The Cuban? + Atelier Salsa'
+        # reste avec sa 1re partie).
+        spans = list(dict.fromkeys(spans))
         groupes = [_titre_hv(s.get_text(" ", strip=True))
                    for s in fiche.select("h2.nomartiste span")]
         titre_el = (fiche.find(id="nomsoiree")
@@ -1656,8 +1702,17 @@ def scraper_molodoi(nom: str = "Molodoï") -> list[dict]:
         if cle in vus:
             continue
         vus.add(cle)
-        # Catégorie : mots-clés musicaux dans la catégorie et le résumé du site.
-        ev = _evenement(nom, cfg, titre, titre, date_ev, heure,
+        # Plateau : la 1re ligne sous le titre liste les groupes/DJ du soir
+        # ('Loup garou géant + Mini jeux + Hubert Lamentin + Karaoké
+        # Rakakao'). Le titre de carte est souvent le nom de la SOIRÉE
+        # ('Paye ton Noël - Soirée d'anniversaire // Pelpass'), pas de
+        # l'artiste : c'est le plateau qui nourrit les groupes.
+        plateau = next((l for l in apres
+                        if len(l) <= 250 and "http" not in l.lower()
+                        and not re.match(r"^\d", l)
+                        and l.lower() not in titre.lower()
+                        and (" + " in l or "," not in l)), "")
+        ev = _evenement(nom, cfg, titre, plateau or titre, date_ev, heure,
                         categorie=detecter_categorie(f"{categorie} {' '.join(apres)}"),
                         genres=categorie, url_evenement=url_ev,
                         description=" ".join(apres))
@@ -1998,6 +2053,14 @@ def scraper_pointdeau(nom: str = "Point d'Eau") -> list[dict]:
         if not brut:
             continue
         fiche_pe = BeautifulSoup(brut, "html.parser")
+        # Artistes : absents de l'API, ils sont dans le titre (h1) de la
+        # fiche ('André Manoukian'). Sans cela, les groupes restent vides.
+        if not even.get("artistes_brut"):
+            h1_pe = fiche_pe.find("h1")
+            if h1_pe:
+                titre_f = nettoyer_html(h1_pe.get_text(" ", strip=True))
+                if titre_f:
+                    even["artistes_brut"] = titre_f
         if even["heure"] in ("", "00:00"):
             page_pe = fiche_pe.get_text("\n", strip=True)
             # 'DATE / HEURE : Dimanche 6 décembre 2026 dès 14h' : ligne
@@ -2750,7 +2813,7 @@ def scraper_gueulard(nom: str = "Gueulard Plus") -> list[dict]:
             srcset_el = carte.find("img", attrs={"data-srcset": True})
             if srcset_el is not None:
                 image = srcset_el["data-srcset"].split(",")[0].strip().split(" ")[0]
-        statut = "Reporté" if re.search(r"\breport", texte_carte, re.I) else ""
+        statut = "Reporté" if re.search(r"\breport[ée]e?s?\b", texte_carte, re.I) else ""
         evenements.append(_evenement(
             nom, cfg, titre, titre, date_ev, heure,
             categorie=detecter_categorie(genres), genres=genres, statut=statut,
