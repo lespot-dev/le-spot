@@ -15,8 +15,7 @@ from bs4 import BeautifulSoup, NavigableString
 from urllib.parse import quote, urljoin
 
 from config import FESTIVELS_TITRES, LIEUX_CANONIQUES, SOURCES
-from normalize import (detecter_categorie, groupe_valide, mois_depuis,
-                       normaliser, sans_accents, tete_affiche)
+from normalize import detecter_categorie, groupe_valide, normaliser, sans_accents, tete_affiche
 
 MOIS_FR = {
     "janvier": 1, "janv": 1, "fevrier": 2, "fevr": 2, "mars": 3,
