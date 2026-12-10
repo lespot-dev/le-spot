@@ -76,6 +76,24 @@ def trouver_correspondance(ev: dict, lignes: list[dict]):
                         and similarite(normaliser(ev["titre"]),
                                        normaliser(ligne["titre"])) >= SEUIL_SIMILARITE)):
                 return ligne, "flou"
+    # Passe 'artistes' : même date + même salle, et tous les noms d'artistes
+    # de l'un apparaissent comme mots dans le titre/artistes de l'autre
+    # ('Bigflo Oli Karma Tour' chez Label LN vs 'BigFlo & Oli' sur les sites
+    # de salles : titre de tournée d'un côté, nom d'artiste de l'autre).
+    # Noms d'au moins 3 lettres, test dans les DEUX sens ; sans les autres
+    # passes, ces doublons Label LN n'étaient jamais remontés.
+    mots_ev = set(normaliser(ev["titre"]).split()) | set(normaliser(ev["artistes_brut"]).split())
+    noms_ev = [n for n in normaliser(premier_artiste(ev)).split() if len(n) >= 3]
+    for ligne in lignes:
+        if ligne["date"] != ev["date"] or ligne["lieu_norm"] != normaliser(ev["lieu"]):
+            continue
+        noms_ligne = [n for n in (ligne.get("noms") or []) if len(n) >= 3]
+        if not noms_ligne:
+            continue
+        mots_ligne = set(normaliser(ligne["titre"]).split()) | set(" ".join(noms_ligne).split())
+        if (noms_ev and all(n in mots_ligne for n in noms_ev)) \
+                or all(n in mots_ev for n in noms_ligne):
+            return ligne, "artistes"
     return None, None
 
 
@@ -109,18 +127,21 @@ def main():
                   "(ancienne édition probable).")
             evenements.remove(ev)
 
+    # Complément automatique : pour les événements dont le listing ne donne
+    # pas prix / description / billetterie / visuel / statut, on lit leur
+    # fiche (métadonnées OpenGraph + texte), sans service externe.
+    enrichir_avec_fiches(evenements)
+
     # Un même concert annoncé par plusieurs sources (Zénith + Label LN +
     # See You Soon...) : une seule ligne, champs de la source la plus fiable.
+    # APRÈS l'enrichissement : celui-ci corrige le titre Label LN depuis la
+    # fiche ('Bigflo Oli Karma Tour' -> h1 'BigFlo & Oli'), ce qui fait
+    # reconnaître les doublons inter-sources à la fusion.
     avant_fusion = len(evenements)
     evenements = fusionner_sources(evenements)
     if len(evenements) < avant_fusion:
         print(f"[collecte] {avant_fusion - len(evenements)} doublon(s) "
               "inter-sources fusionné(s).")
-
-    # Complément automatique : pour les événements dont le listing ne donne
-    # pas prix / description / billetterie / visuel / statut, on lit leur
-    # fiche (métadonnées OpenGraph + texte), sans service externe.
-    enrichir_avec_fiches(evenements)
 
     if args.dump:
         # NB : SOURCES est déjà importé en tête de fichier ; un import local
@@ -211,7 +232,7 @@ def main():
                                         "🟢 Groupes": ligne.get("groupes", "")}.items():
                         if valeur:
                             champs.discard(col)
-                # Étiquettes 'X modifiée' dans '🔵 Statut à vérifier'
+                # Étiquettes 'X modifiée' dans '🔵 Modifications à vérifier'
                 # (multi-select) : une étiquette simple par colonne dont la
                 # valeur CHANGE réellement (réécrite à l'identique = silencieux).
                 etiquettes = []
@@ -238,23 +259,23 @@ def main():
                 if (groupes_nouveaux and groupes_nouveaux != ligne.get("groupes", "")
                         and "🟢 Groupes" in champs):
                     etiquettes.append("Groupes modifiés")
-                # Rappel 'annulé/report/complet' : 'À vérifier' sauf si la case
-                # vaut déjà 'Traité' ; retiré quand le doute est levé. Ne touche
-                # jamais 🟢 Statut ni 🔵 Validation.
+                # Rappel 'annulé/report/complet' : 'Statut à vérifier' sauf si
+                # la case vaut déjà 'Traité' ; retiré quand le doute est levé.
+                # Ne touche jamais 🟢 Statut ni 🔵 Validation.
                 manuels = [s for s in (ligne.get("a_verifier") or [])
-                           if s in ("À vérifier", "Traité")]
+                           if s in ("Statut à vérifier", "Traité")]
                 doute = re.search(r"annul|cancel|report[ée]|complet",
                                   f"{ev.get('description', '')} {ev.get('complement', '')}", re.I)
                 if doute and not ev.get("statut_billetterie") and "Traité" not in manuels \
-                        and "À vérifier" not in manuels:
-                    etiquettes.append("À vérifier")
-                elif (not doute or ev.get("statut_billetterie")) and "À vérifier" in manuels:
-                    manuels.remove("À vérifier")  # résolu : étiquette retirée
+                        and "Statut à vérifier" not in manuels:
+                    etiquettes.append("Statut à vérifier")
+                elif (not doute or ev.get("statut_billetterie")) and "Statut à vérifier" in manuels:
+                    manuels.remove("Statut à vérifier")  # résolu : étiquette retirée
                 if etiquettes or any("modifi" in s for s in (ligne.get("a_verifier") or [])):
                     # Réécrit la case : nouvelles étiquettes + statuts manuels
                     # conservés ('Traité' n'est jamais écrasé) ; les vieilles
                     # étiquettes 'modifiée' périmées disparaissent.
-                    champs.add("🔵 Statut à vérifier")
+                    champs.add("🔵 Modifications à vérifier")
                     ev["_verifier"] = manuels + etiquettes
                 if not ligne.get("image"):
                     # Complète l'affiche uniquement si la ligne n'en a pas encore
