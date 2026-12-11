@@ -128,7 +128,10 @@ SOURCES = {
         # cette source. Généralisable : une entrée par festival.
         "festivals": [{"titre": "Heavy Week-End 2027",
                        "url": "https://www.heavyweekend.live/line-up",
-                       "billetterie": "https://www.heavyweekend.live/"}],
+                       "billetterie": "https://www.heavyweekend.live/",
+                       # Fiche Zénith du festival : description ('À propos'),
+                       # et lien événement de la ligne.
+                       "fiche": "https://www.zenith-de-nancy.com/evenement/heavy-week-end/"}],
     },
     "Galaxie Amnéville": {
         "nom": "Galaxie Amnéville", "parseur": "zenith",
