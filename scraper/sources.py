@@ -718,7 +718,8 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
             bloc = (soup.find(id=re.compile(r"artdesc|description", re.I))
                     or soup.find(class_=re.compile(
                         r"about-us|short-description|product-details|event-details"
-                        r"|event-description|container_description|css-146c3p1", re.I)))
+                        r"|event-description|container_description|css-146c3p1"
+                        r"|field--name-field-texte", re.I)))
             if bloc is not None and 120 < len(bloc.get_text(" ", strip=True)):
                 ev["description"] = bloc.get_text(" ", strip=True)[:1000]
         if not ev.get("description"):
@@ -1636,6 +1637,19 @@ def scraper_eden(nom: str = "Eden Sausheim") -> list[dict]:
             continue
         vus.add(cle)
         a_lien = img.find_parent("a")
+        if not (a_lien and a_lien.get("href")):
+            # Carte sans <a> autour de l'image : on remonte jusqu'à 3 niveaux
+            # et on prend le premier lien du conteneur (la fiche est souvent
+            # liée depuis la carte, pas depuis l'affiche). Sans lien, la
+            # fiche n'est jamais lue : ni description, ni prix, ni billetterie.
+            conteneur = img
+            for _ in range(3):
+                conteneur = conteneur.parent
+                if conteneur is None:
+                    break
+                a_lien = conteneur.find("a", href=True)
+                if a_lien:
+                    break
         url_ev = urljoin(cfg["url"], a_lien["href"]) if a_lien and a_lien.get("href") else ""
         evenements.append(_evenement(
             nom, cfg, titre, titre, date_ev, heure,
@@ -2352,99 +2366,111 @@ def scraper_marche_off(nom: str = "Marché Off") -> list[dict]:
 
 # ---------- sources HTML classiques (nouvelles) ----------
 
+# Catégories du filtre theatre.colmar.fr (dump du site) : servent à
+# reconnaître les lignes de catégories dans les cartes ET à séparer les
+# spectacles musicaux des autres (type 'Autre spectacle').
+CATEGORIES_COLMAR = {
+    "alsacien", "ballet", "blues", "chanson", "cirque", "cirque musique",
+    "classique", "clown", "comedie", "concert", "conference", "conte",
+    "danse", "escape game", "film documentaire", "fusion danse marionnette",
+    "gwoka", "hip hop", "humour", "improvisation rock", "jazz",
+    "jeune public", "langue des signes", "lyrique", "magie", "marionnettes",
+    "mentalisme", "mime", "musique", "musique live", "objet", "opera",
+    "partenariat", "petite enfance", "poesie",
+    "programmation du theatre municipal ou de la salle europe", "scolaire",
+    "scolaire salle de spectacles europe", "scolaire theatre municipal",
+    "soiree festive", "spectacle en accueil", "spectacle visuel", "theatre",
+    "theatre musical", "tout public", "video", "world",
+}
+# Catégories considérées comme de la musique : les cartes qui n'en ont
+# aucune passent en type 'Autre spectacle' (à retaguer à la main).
+MUSIQUE_COLMAR = {"blues", "chanson", "cirque musique", "classique",
+                  "concert", "gwoka", "hip hop", "improvisation rock",
+                  "jazz", "lyrique", "musique", "musique live", "opera",
+                  "soiree festive", "theatre musical", "world"}
+
+
 @_avec_relais_si_vide
-def scraper_colmar(nom: str = "Salle Europe") -> list[dict]:
-    """Théâtre municipal / Salle Europe (site Drupal refait, une seule page
-    'Spectacles à venir'). Chaque carte commence par le lien de l'AFFICHE
-    (texte '07 décembre * * * 14h15', href /programmation/<slug>), suivi du
-    heading qui PORTE le lien de fiche : titre + catégories + prix ('LES
-    SONGES D'ANGELE Abonnement ... Jeune public Musique ... De 6,00€ à
-    12,00€'), puis le bouton 'Je réserve'. On parcourt les headings et on
-    remonte à l'affiche qui précède : le 1er lien de la carte est l'affiche
-    (titre vide), d'où l'ancien zéro événement. Plusieurs séances (10h +
-    14h30) partagent le même href : clé de dédoublonnage (href, jour, mois,
-    heure)."""
+def scraper_colmar(nom: str = "Salle Europe Colmar") -> list[dict]:
+    """Théâtre Municipal + Salle Europe de Colmar (site Drupal, pagination
+    '?page=N', 8 pages). La structure HTML change trop souvent : on lit le
+    TEXTE rendu, une carte = un bloc entre deux boutons 'Je réserve' :
+        13 / décembre / 14h00 / LES SONGES D'ANGELE / [Abonnement ...]
+        Jeune public / Musique / Salle de spectacles Europe / GRATUIT
+    Jour, mois, heure, titre, catégories (CATEGORIES_COLMAR), salle
+    ('Salle de spectacles Europe' ou 'Théâtre Municipal de Colmar') et
+    tarif. Les URL de réservation sont reprises dans l'ordre des cartes.
+    Séances scolaires écartées ; type 'Autre spectacle' quand aucune
+    catégorie musicale."""
     cfg = SOURCES[nom]
+    base = cfg["url"]
     evenements, vus = [], set()
-    url = cfg["url"]
-    # Motif : les séparateurs '* * *' des cartes (absents du menu).
-    soup = BeautifulSoup(_get_rendu(url, r"\*\s*\*"), "html.parser")
-    for h in soup.find_all(["h2", "h3", "h4"]):
-        a = h.find("a", href=re.compile(r"/programmation/[^/?#]+$"))
-        if a is None:
-            continue
-        href = urljoin(url, a["href"])
-        h_txt = h.get_text(" ", strip=True)
-        # Date/heure éventuellement collées au titre, puis titre + catégories
-        # + tarif : on coupe au premier ' Abonnement ' ou ' De X€' et on garde
-        # la fin pour le style.
-        h_txt = re.sub(r"\b\d{1,2}(?:er)?\s+[a-zéûôàî]+\s*(?:\*\s*)*\s*(?:\d{1,2}\s*h\s*\d{2})?\s*",
-                       " ", h_txt, flags=re.IGNORECASE)
-        morceaux = re.split(r"\s+Abonnement\s+|\s+De\s+\d", h_txt, maxsplit=1)
-        titre_txt = morceaux[0].strip(" .,-–—")
-        genres_txt = morceaux[1].strip() if len(morceaux) > 1 else ""
-        if not titre_txt:
-            continue
-        # Date + heure portées par le lien de l'affiche qui précède le
-        # heading ('07 décembre * * * 14h15') ; sinon textes voisins.
-        bloc = ""
-        node = h.previous_element
-        while node is not None:
-            nom_el = getattr(node, "name", "")
-            if nom_el in ("h2", "h3", "h4"):
-                break  # carte précédente atteinte
-            if nom_el == "a":
-                txt = node.get_text(" ", strip=True)
-                if re.search(r"\d{1,2}\s+[a-zéûôàî]+", txt, re.IGNORECASE):
-                    bloc = txt
-                    break
-            node = node.previous_element
-        if not bloc:
-            avant, apres = _textes_bornes(h, avant=6, apres=2)
-            bloc = " ".join(reversed(avant)) + " " + " ".join(apres)
-        jour, mois = _premiere_date(r"(\d{1,2})(?:er)?\s+([a-zéûôàî]+)", bloc)
-        if not mois:
-            continue
-        mh = re.search(r"(\d{1,2})\s*h\s*(\d{2})?", bloc)
-        heure = f"{mh.group(1)}h{mh.group(2) or '00'}" if mh else ""
-        cle = (href, jour, mois, heure)
-        if cle in vus:
-            continue
-        vus.add(cle)
-        # Prix : 'De 5,00€ à 7,00€' -> 'De 5,00 à 7,00 €', 'GRATUIT' -> 'Gratuit'.
-        m_prix = re.search(r"De\s+(\d+(?:[.,]\d{1,2})?)\s*€\s*à\s+(\d+(?:[.,]\d{1,2})?)\s*€",
-                           h_txt, re.IGNORECASE)
-        if m_prix:
-            prix = f"De {m_prix.group(1)} à {m_prix.group(2)} €"
-        elif re.search(r"\bgratuit\b", h_txt, re.IGNORECASE):
-            prix = "Gratuit"
-        else:
-            prix = ""
-        # Billetterie : bouton 'Je réserve' qui suit le heading (avant la
-        # carte suivante).
-        url_bil = ""
-        node = h.next_element
-        while node is not None:
-            nom_el = getattr(node, "name", "")
-            if nom_el in ("h2", "h3", "h4"):
-                break
-            if nom_el == "a" and node.get("href") \
-                    and re.search(r"r[ée]serve", node.get_text(" ", strip=True), re.IGNORECASE):
-                url_bil = urljoin(url, node["href"])
-                break
-            node = node.next_element
-        tete, complement = tete_affiche(titre_txt)
-        image, _ = _media_avant(h, url)
-        evenements.append(_evenement(
-            nom, cfg, tete, "", date(annee_par_defaut(jour, mois), mois, jour),
-            heure, categorie=detecter_categorie(f"{genres_txt} {bloc}"),
-            genres=genres_txt,
-            statut="Annulé" if re.search(r"annul", h_txt + " " + bloc, re.I) else "",
-            complement=complement, prix=prix, image=image,
-            url_evenement=href, url_billetterie=url_bil))
+    for page in range(8):
+        url_page = base if page == 0 else f"{base}?page={page}"
+        soup = BeautifulSoup(_get_rendu(url_page, r"Je r[ée]serve"), "html.parser")
+        reserves = [urljoin(url_page, a.get("href") or "")
+                    for a in soup.find_all("a")
+                    if re.fullmatch(r"Je\s+r[ée]serve",
+                                    a.get_text(" ", strip=True), re.I)]
+        blocs = re.split(r"\s*Je\s+r[ée]serve\s*", soup.get_text("\n", strip=True))
+        cartes = []
+        for bloc in blocs[1:]:  # bloc 0 = menus + filtres
+            lignes = [l.strip() for l in bloc.split("\n") if l.strip()]
+            if (len(lignes) < 2 or not lignes[0].isdigit()
+                    or not (mois := mois_depuis(lignes[1]))):
+                continue  # pas une carte (pied de page, navigation...)
+            jour = int(lignes[0])
+            heure, idx = "", 2
+            mh = re.fullmatch(r"(\d{1,2})\s*h\s*(\d{2})?", lignes[idx], re.I)
+            if mh:
+                heure = f"{int(mh.group(1)):02d}:{mh.group(2) or '00'}"
+                idx += 1
+            titre, genres, salle, prix = "", [], "", ""
+            for l in lignes[idx:]:
+                n = normaliser(l)
+                if not n or n in ("je reserve", "reserver"):
+                    continue
+                if n in CATEGORIES_COLMAR:
+                    genres.append(l)
+                elif n.startswith("abonnement"):
+                    continue
+                elif n in ("salle de spectacles europe", "theatre municipal",
+                           "theatre municipal de colmar"):
+                    salle = l
+                elif re.fullmatch(r"gratuit", n) or re.search(r"\d\s*€", l):
+                    prix = l
+                elif not titre:
+                    titre = l
+            if not titre:
+                continue
+            if any("scolaire" in normaliser(g) for g in genres):
+                continue  # séances scolaires : pas un événement public
+            cle = (jour, mois, heure, normaliser(titre))
+            if cle in vus:
+                continue
+            vus.add(cle)
+            salle_d = {"lieu": salle or cfg["lieu"], "ville": cfg["ville"],
+                       "departement": cfg.get("dept", "")}
+            ev = _evenement(
+                nom, cfg, titre, titre,
+                date(annee_par_defaut(jour, mois), mois, jour), heure,
+                categorie=detecter_categorie(" ".join(genres)),
+                genres=", ".join(genres), prix=prix, lieu=salle_d,
+                statut="Annulé" if re.search(r"\bannul", bloc, re.I) else "")
+            if not any(normaliser(g) in MUSIQUE_COLMAR for g in genres):
+                ev["type"] = "Autre spectacle"
+            cartes.append(ev)
+        if len(reserves) == len(cartes):
+            # Un bouton 'Je réserve' par carte, dans le même ordre : on
+            # associe. Si les comptes divergent (carte sans bouton), on
+            # renonce : mieux vaut pas de lien qu'un faux lien.
+            for ev, href in zip(cartes, reserves):
+                if href:
+                    ev["url_billetterie"] = href
+        evenements += cartes
+        if not cartes:
+            break  # dernière page atteinte
     return evenements
-
-
 def scraper_illiade(nom: str = "Illiade") -> list[dict]:
     """L'Illiade (Illkirch) : page 'Musique' du calendrier. Pas de lien vers
     une page détail (les seuls liens sont les filtres de catégories) : les
@@ -2935,6 +2961,45 @@ GENRES_GUEULARD = {
 }
 
 
+def _prix_sonic(html_fiche: str, base: str) -> str:
+    """Prix prévente des fiches du Gueulard Plus (plateforme Sonic) : le
+    composant <sonic-price-select dataprovider='sessions/ID?...prices...'>
+    charge les tarifs en JSON depuis l'API du site, ils ne sont PAS dans le
+    HTML de la fiche (le listing n'affiche que 'gratuit' ou '1 €'). On relit
+    ce JSON ; on préfère le tarif 'prévente'/'normal', sinon le moins cher
+    affiché ('à partir de' quand plusieurs tarifs cohabitent)."""
+    m = re.search(r"<sonic-price-select[^>]*\bdataprovider=\"([^\"]+)\"", html_fiche)
+    if not m:
+        return ""
+    try:
+        data = json.loads(http_get(urljoin(base, html.unescape(m.group(1))), essais=1))
+    except (requests.RequestException, ValueError):
+        return ""
+    tarifs: list[tuple[str, float]] = []
+
+    def fouille(noeud):
+        if isinstance(noeud, dict):
+            valeur = noeud.get("price", noeud.get("prix", noeud.get("amount")))
+            if isinstance(valeur, (int, float)) and 0 < valeur < 1000:
+                nom = str(noeud.get("name") or noeud.get("label")
+                          or noeud.get("title") or "")
+                tarifs.append((normaliser(nom), float(valeur)))
+            for v in noeud.values():
+                fouille(v)
+        elif isinstance(noeud, list):
+            for v in noeud:
+                fouille(v)
+
+    fouille(data)
+    if not tarifs:
+        return ""
+    precises = [v for n, v in tarifs if "prevent" in n or "normal" in n]
+    choisies = precises or [v for _, v in tarifs]
+    if len(set(choisies)) > 1:
+        return f"à partir de {min(choisies):g} €"
+    return f"{min(choisies):g} €"
+
+
 @_avec_relais_si_vide
 def scraper_gueulard(nom: str = "Le Gueulard Plus") -> list[dict]:
     """Le Gueulard Plus (Nilvange), site refait (Supersoniks) : cartes
@@ -3006,6 +3071,22 @@ def scraper_gueulard(nom: str = "Le Gueulard Plus") -> list[dict]:
             # _evenement.
             genres="", statut=statut,
             image=image, url_evenement=urljoin(cfg["url"], carte["href"])))
+    # Prix + description depuis les fiches : le listing n'affiche que
+    # 'gratuit'/'1 €' (le vrai tarif vit dans l'API Sonic, voir
+    # _prix_sonic) et la vraie description est dans le bloc Drupal
+    # 'field--name-field-texte' de la fiche (l'og:description est générique).
+    if evenements:
+        fiches = _fiches_parallele([ev["url_evenement"] for ev in evenements])
+        for ev in evenements:
+            brut = fiches.get(ev["url_evenement"], "")
+            if not brut:
+                continue
+            ev["prix"] = _prix_sonic(brut, cfg["url"]) or ev["prix"]
+            if not ev.get("description"):
+                bloc = BeautifulSoup(brut, "html.parser").find(
+                    class_=re.compile(r"field--name-field-texte"))
+                if bloc is not None and len(bloc.get_text(" ", strip=True)) > 120:
+                    ev["description"] = bloc.get_text(" ", strip=True)[:1000]
     return evenements
 
 
@@ -3034,9 +3115,9 @@ SALLES_SEE_YOU_SOON = [
     ("autre canal", "L'Autre Canal", "Nancy, France", "54 – Meurthe-et-Moselle"),
     ("poirel", "Salle Poirel", "Nancy, France", "54 – Meurthe-et-Moselle"),
     ("espace grun", "Espace Grün", "Cernay, France", "68 – Haut-Rhin"),
-    ("edn sausheim", "Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
-    ("dolfus noack", "Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
-    ("eden sausheim", "Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
+    ("edn sausheim", "Ed&n Sausheim", "Sausheim, France", "68 – Haut-Rhin"),
+    ("dolfus noack", "Ed&n Sausheim", "Sausheim, France", "68 – Haut-Rhin"),
+    ("eden sausheim", "Ed&n Sausheim", "Sausheim, France", "68 – Haut-Rhin"),
     ("parc des expositions colmar", "Parc des Expositions", "Colmar, France", "68 – Haut-Rhin"),
     ("sinne mulhouse", "Théâtre de la Sinne", "Mulhouse, France", "68 – Haut-Rhin"),
     ("pierre messmer", "Centre Culturel Pierre Messmer", "Saint-Avold, France", "57 – Moselle"),
@@ -3151,7 +3232,7 @@ FIABILITE = [
     "Arènes de Metz", "Grillen", "Point d'Eau", "Maison Bleue", "Molodoï",
     "Halle Verrière", "Noumatrouff", "Dominicains", "Tanzmatten", "La Grenze",
     "Choucrouterie", "Z7 Pratteln", "Marché Off", "Zone51",
-    "Espace Django", "Salle Europe", "Illiade", "L'Autre Canal",
+    "Espace Django", "Salle Europe Colmar", "Illiade", "L'Autre Canal",
     "Le Gueulard Plus", "Eden Sausheim", "Headbang", "PMC Strasbourg",
     "See You Soon", "Label LN",
 ]
@@ -3254,7 +3335,7 @@ def collecter_toutes_sources() -> list[dict]:
         # rapides tournent derrière et rattrapent les lents en fin de course.
         lourds = {"Tanzmatten", "La Grenze", "Autre Canal", "Maison Bleue",
                   "See You Soon", "Headbang", "Eden Sausheim",
-                  "Le Gueulard Plus", "Salle Europe", "Théâtre de Colmar"}
+                  "Le Gueulard Plus", "Salle Europe Colmar"}
         for nom_cfg in sorted(SOURCES, key=lambda n: n not in lourds):
             cfg = SOURCES[nom_cfg]
             parseur = PARSEURS.get(cfg.get("parseur", ""))
