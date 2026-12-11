@@ -120,6 +120,11 @@ class Notion:
             ]}}
         if "🟢 Heure" not in existantes:
             patch["🟢 Heure"] = {"rich_text": {}}  # horaire séparé de la date
+        if "🟢 Salle / Espace" not in existantes:
+            # Précision du lieu quand le site la donne : 'Amphithéâtre de
+            # Plein Air' (Zénith de Nancy), 'Salle Erasme' (PMC),
+            # 'Grande Salle' (L'Illiade)... vide sinon.
+            patch["🟢 Salle / Espace"] = {"rich_text": {}}
         if "🟢 Groupes" not in existantes:
             patch["🟢 Groupes"] = {"rich_text": {}}  # 'A ; B ; C' (fléchage Artistes)
         # Existe déjà sous l'ancien nom '🔵 Statut à vérifier' ? Le
@@ -158,6 +163,25 @@ class Notion:
                 except requests.RequestException:
                     print("[notion] renommage de l'option 'À vérifier' ignoré (non bloquant).")
                 break
+        # L'option 'Autre spectacle' de la colonne Type : permet de taguer à
+        # la main ce qui n'est ni un concert ni un festival (théâtre, salon,
+        # atelier...). Ajoutée une fois, sans toucher aux options existantes.
+        # Non bloquant : en cas d'échec, l'option peut être créée à la main.
+        col_type = existantes.get("🟢 Type") or {}
+        noms_type = {o.get("name")
+                     for o in (col_type.get("select") or {}).get("options", [])}
+        if col_type.get("type") == "select" and "Autre spectacle" not in noms_type:
+            try:
+                opts = [{"id": o["id"], "name": o["name"]}
+                        for o in (col_type["select"].get("options") or [])]
+                opts.append({"name": "Autre spectacle"})
+                rep = self.session.patch(
+                    f"{API}/databases/{self.db}",
+                    json={"properties": {"🟢 Type": {"select": {"options": opts}}}})
+                rep.raise_for_status()
+                print("[notion] option 'Autre spectacle' ajoutée à la colonne Type.")
+            except requests.RequestException:
+                print("[notion] ajout de l'option 'Autre spectacle' ignoré (non bloquant).")
         # Colonnes remplacées ou abandonnées : on les supprime automatiquement.
         # - Groupe 1-5 -> la colonne unique '🟢 Groupes' ('A ; B ; C') ;
         # - Lien Deezer 1-5 -> les pages artiste seront récupérées par le site
@@ -220,6 +244,7 @@ class Notion:
                     "source": self._select(props.get("🟢 Source")),
                     "sources": self._multi(props.get("🟢 Source")),
                     "heure": self._texte(props.get("🟢 Heure")),
+                    "salle": self._texte(props.get("🟢 Salle / Espace")),
                     "lieu": self._texte(props.get("🟢 Lieu / Salle")),
                     "ville": self._texte(props.get("🟢 Ville / Pays")),
                     "prix": self._texte(props.get("🟢 Prix")),
@@ -300,6 +325,10 @@ class Notion:
         proprietes["🟢 Heure"] = {"rich_text": ([{"text": {"content": heure}}] if heure else [])}
         if ev.get("departement"):
             proprietes["🟢 Département / Pays"] = {"rich_text": [{"text": {"content": ev["departement"]}}]}
+        if ev.get("salle"):
+            # Précision du lieu ('Amphithéâtre de Plein Air'...) ; vide -> non
+            # écrit (une précision remplie à la main n'est pas effacée).
+            proprietes["🟢 Salle / Espace"] = {"rich_text": [{"text": {"content": ev["salle"][:200]}}]}
         if groupes:
             # Tous les groupes dans UNE colonne, séparés par ' ; '.
             proprietes["🟢 Groupes"] = {"rich_text": [
