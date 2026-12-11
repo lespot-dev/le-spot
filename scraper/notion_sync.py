@@ -365,10 +365,11 @@ class Notion:
         if "_verifier" in ev:
             etats = list(ev["_verifier"])
         else:
-            etats = (["Statut à vérifier"]
-                     if re.search(r"annul|cancel|report|complet",
-                                  f"{ev.get('description', '')} {ev.get('complement', '')}",
-                                  re.I) and not ev.get("statut_billetterie") else [])
+            # CRÉATION : jamais d'étiquette ('Statut à vérifier' compris) ;
+            # la colonne reste vide, seule 🔵 Validation est posée. Le doute
+            # annulation/report n'est signalé que sur les lignes EXISTANTES
+            # dont le contenu change (branche main.py).
+            etats = []
         proprietes["🔵 Modifications à vérifier"] = {"multi_select": [{"name": s} for s in etats]}
         return proprietes
 
