@@ -122,6 +122,13 @@ SOURCES = {
         "url": "https://www.zenith-de-nancy.com/evenements/",
         "lieu": "Zénith de Nancy", "ville": "Maxéville, France", "dept": "54 – Meurthe-et-Moselle",
         "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival", "Spectacle musical"],
+        # Festival hébergé par la salle mais absent de son agenda (son site
+        # n'y expose que des PASS, produits de billetterie) : line-up et
+        # tarifs lus sur le site du festival, UNE ligne unique rattachée à
+        # cette source. Généralisable : une entrée par festival.
+        "festivals": [{"titre": "Heavy Week-End 2027",
+                       "url": "https://www.heavyweekend.live/line-up",
+                       "billetterie": "https://www.heavyweekend.live/"}],
     },
     "Galaxie Amnéville": {
         "nom": "Galaxie Amnéville", "parseur": "zenith",
