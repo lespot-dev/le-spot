@@ -70,9 +70,11 @@ def mois_depuis(texte: str):
 
 
 def nettoyer_html(texte: str) -> str:
-    """Décode les entités HTML ('&rsquo;' -> apostrophe, '&#8211;' -> tiret)
-    et retire les balises. À appliquer avant tout traitement d'un texte brut."""
-    return html.unescape(re.sub(r"<[^>]+>", " ", texte or "")).strip()
+    """Décode les entités HTML ('&rsquo;' -> apostrophe, '&#8211;' -> tiret),
+    retire les balises et resserre les espaces (les titres multi-artistes de
+    certains sites arrivent avec des dizaines d'espaces par séparateur)."""
+    texte = html.unescape(re.sub(r"<[^>]+>", " ", texte or ""))
+    return re.sub(r"\s{2,}", " ", texte).strip()
 
 
 def heure_normale(heure: str) -> str:
@@ -190,7 +192,8 @@ def _evenement(nom_source: str, cfg: dict, titre: str, artistes_brut: str, date_
                heure: str, categorie: str = "", genres: str = "", statut: str = "",
                complement: str = "", image: str = "", lieu: dict | None = None,
                url_billetterie: str = "", type_ev: str = "", prix: str = "",
-               description: str = "", url_evenement: str = "") -> dict:
+               description: str = "", url_evenement: str = "",
+               salle: str = "") -> dict:
     """Dictionnaire Événement standard ; Festival si 'festi' dans le titre.
     Nettoyage global : entités HTML décodées, heure normalisée ('19h30' ->
     '19:30'), catégorie déduite des genres/description si le site n'en donne pas."""
@@ -204,6 +207,7 @@ def _evenement(nom_source: str, cfg: dict, titre: str, artistes_brut: str, date_
                          "dept": ou.get("departement", cfg.get("dept", ""))})
     titre, artistes_brut = nettoyer_html(titre), nettoyer_html(artistes_brut)
     complement, description = nettoyer_html(complement), nettoyer_html(description)
+    salle = nettoyer_html(salle)  # précision du lieu ('Amphithéâtre de Plein Air'...)
     heure = heure_normale(heure)
     # Prix : une seule écriture pour la gratuité ('Gratos', 'Entrée Libre',
     # '0 €', 'Prix libre'... -> 'Gratuit'), quelle que soit la source.
@@ -226,6 +230,7 @@ def _evenement(nom_source: str, cfg: dict, titre: str, artistes_brut: str, date_
         "date": date_ev.isoformat(),
         "heure": heure,
         "lieu": ou["lieu"],
+        "salle": salle,
         "ville": ou["ville"],
         "departement": ou["departement"],
         "categorie": categorie,
@@ -723,9 +728,18 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
             if bloc is not None and 120 < len(bloc.get_text(" ", strip=True)):
                 ev["description"] = bloc.get_text(" ", strip=True)[:1000]
         if not ev.get("description"):
+            # JSON-LD : les fiches React/Next (Mapado/Tanzmatten, Z7...)
+            # embarquent une description complète côté serveur, alors que ni
+            # le bloc explicite ni les métadonnées n'en donnent.
+            desc_ld = str(_ld_json(soup).get("description") or "").strip()
+            if len(desc_ld) > 120:
+                ev["description"] = desc_ld[:1000]
+        if not ev.get("description"):
             meta = (soup.find("meta", attrs={"property": "og:description"})
                     or soup.find("meta", attrs={"name": "description"}))
-            if meta and meta.get("content", "").strip():
+            # Plancher de 40 caractères : '(Sous réserve de modifications)'
+            # (Z7) n'est pas une description.
+            if meta and len(meta.get("content", "").strip()) > 40:
                 ev["description"] = meta["content"].strip()[:1000]
         # Contenu principal de la page (main/article) : pour la description,
         # mais AUSSI pour heure/prix/statut/genres ci-dessous. Les menus et
@@ -795,6 +809,14 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
         if ev.get("description"):
             ev["description"] = re.sub(r"^à\s*propos\s*:?\s*", "",
                                        ev["description"], flags=re.IGNORECASE).strip()
+            # '(Sous réserve de modifications)' (Z7) et 'Numéro de licence :
+            # PLATESV-...' (Mapado) ne sont pas de la description.
+            ev["description"] = re.sub(
+                r"\s*\(?\s*sous\s+r[ée]serve\s+de\s+modifications\s*\)?\s*$", "",
+                ev["description"], flags=re.IGNORECASE).strip()
+            ev["description"] = re.sub(
+                r"\s*Num[ée]ro de licence\s*:.*$", "",
+                ev["description"], flags=re.IGNORECASE).strip()
         # Image : dernier recours, une image de contenu au src parlant
         # (Label LN : images/images_spectacles/spectacle1438_detail.jpg).
         if not ev.get("image"):
@@ -924,6 +946,95 @@ def scraper_laiterie(nom: str = "Laiterie") -> list[dict]:
     return evenements
 
 
+def _festival_lineup(nom: str, cfg: dict, fest: dict) -> dict | None:
+    """Line-up d'un festival hébergé par la salle, lu sur le site du festival
+    (ex. Heavy Week-End au Zénith de Nancy, absent de l'agenda Zénith qui
+    n'y expose que des PASS de billetterie). UNE LIGNE UNIQUE par festival :
+    titre du festival, date du premier jour, artistes regroupés par journée
+    dans la description, tarif le plus bas de chaque passe dans le prix.
+    Structure visée (sites type Webflow) : libellés de journée ('Jour 1',
+    'Vendredi 4 juin') puis artistes en titres ; sections 'Pass 3 jours' /
+    'Pass 1 jour' avec des montants '149 €'."""
+    try:
+        html = http_get(fest["url"])
+    except requests.RequestException:
+        return None
+    if len(html) < 2000:
+        return None
+    soup = BeautifulSoup(html, "html.parser")
+    # Journées + artistes : parcours des noeuds texte. Un libellé de journée
+    # ('Jour 1', 'Vendredi 4', 'Samedi 5 juin'...) ouvre une journée ; les
+    # artistes sont les TITRES (h1-h5) qui suivent, hors sections passe.
+    jours: dict[str, list[str]] = {}
+    jour_courant = ""
+    mois_txt = ""
+    for node in soup.find_all(string=True):
+        texte = str(node).strip()
+        if not texte:
+            continue
+        bas = texte.lower()
+        m_jour = (re.match(r"^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)"
+                           r"\s+(\d{1,2})(?:\s*([a-zéûôà]+))?", bas)
+                  or re.match(r"^jour\s*\d+\b\s*(?:[a-zéûôà]+)?", bas))
+        if m_jour:
+            jour_courant = m_jour.group(0).strip()
+            jours.setdefault(jour_courant, [])
+            if m_jour.lastindex and m_jour.lastindex >= 3 and m_jour.group(3):
+                mois_txt = m_jour.group(3).rstrip(".")
+            continue
+        if not jour_courant:
+            continue
+        parent = node.find_parent(["h1", "h2", "h3", "h4", "h5"])
+        if parent is None:
+            continue
+        if re.search(r"\bpass\b|\bpack\b|playlist|line-?up|tickets?|newsletter"
+                     r"|follow|stay tuned|\bapp\b|programme", bas):
+            continue
+        # Nom d'artiste : court, commence par une lettre ou un chiffre
+        # ('HELLOWEEN', 'Blue Medusa', 'Jayler', '2TH'...).
+        if len(texte) > 60 or not re.match(r"^[A-ZÀ-Þ0-9«\"'(]", texte):
+            continue
+        if texte not in jours[jour_courant]:
+            jours[jour_courant].append(texte)
+    if not jours:
+        return None
+    # Tarifs : sections 'Pass 3 jours' puis 'Pass 1 jour' (ou l'inverse) ;
+    # dans chaque section on garde le montant LE PLUS BAS ('dès ...').
+    page_txt = re.sub(r"\s+", " ", soup.get_text(" ")).lower()
+    passes: dict[str, float] = {}
+    for m in re.finditer(r"pass(?:\s+(?:\d+|un|une|trois|\w+))*\s*jours?", page_txt):
+        fin = re.search(r"pass(?:\s+(?:\d+|un|une|trois|\w+))*\s*jours?", page_txt[m.end():])
+        borne = m.end() + (fin.start() if fin else len(page_txt))
+        montants = [float(t.replace(",", ".")) for t in
+                    re.findall(r"(\d+(?:[.,]\d{1,2})?)\s*€", page_txt[m.end():borne])]
+        if montants:
+            nom_passe = re.sub(r"\s+", " ", m.group(0)).strip()
+            passes[nom_passe] = min(passes.get(nom_passe, 9e9), min(montants))
+    prix = " ; ".join(f"{k.capitalize()} : dès {v:g} €" for k, v in passes.items())
+    # Date : premier jour reconnu ('Vendredi 4' -> 4), mois du libellé ou du
+    # contexte, année déduite du titre du festival ('... 2027').
+    premier = next(iter(jours), "")
+    m_prem = re.search(r"(\d{1,2})", premier)
+    mois = mois_depuis(mois_txt) if mois_txt else None
+    annee_m = re.search(r"(20\d{2})", fest["titre"])
+    if not m_prem or not mois or not annee_m:
+        return None
+    try:
+        date_ev = date(int(annee_m.group(1)), mois, int(m_prem.group(1)))
+    except ValueError:
+        return None
+    # Description : line-up complet par journée.
+    desc = "Line-up : " + " | ".join(
+        f"{j.capitalize()} : {', '.join(a for a in artistes[:12])}"
+        for j, artistes in jours.items() if artistes)
+    artistes_tous = " + ".join(a for artistes in jours.values() for a in artistes)
+    return _evenement(nom, cfg, fest["titre"], artistes_tous or fest["titre"],
+                      date_ev, "", categorie="", genres="Rock / Metal",
+                      type_ev="Festival", prix=prix, description=desc,
+                      url_billetterie=fest.get("billetterie", fest["url"]),
+                      url_evenement=fest["url"])
+
+
 def scraper_zenith(nom: str) -> list[dict]:
     """Réseau Zénith (Strasbourg, Nancy, Galaxie, Arènes de Metz).
 
@@ -998,6 +1109,11 @@ def scraper_zenith(nom: str) -> list[dict]:
     collecte = {}
     for i, t_el in enumerate(titres):
         titre = t_el.get_text(" ", strip=True)
+        # '🎟️ PASS 1 JOUR - vendredi 4 juin 2027' : produit de billetterie,
+        # pas un événement au programme (Heavy Week-End au Zénith de Nancy)
+        # -> écarté ; le festival lui-même est ajouté plus bas.
+        if re.match(r"^\W*pass\b", titre, re.I):
+            continue
         avant, apres = _textes_bornes(
             t_el, titres[i - 1] if i else None,
             titres[i + 1] if i + 1 < len(titres) else None, avant=6, apres=40)
@@ -1051,6 +1167,12 @@ def scraper_zenith(nom: str) -> list[dict]:
         complement = next((l for l in apres[idx_date + 1:]
                            if l.lower() not in ("annulé", "reporté", "réserver")
                            and not TYPES.match(l) and len(l) <= 90), "")
+        # Précision de salle ('Amphithéâtre de Plein Air' au Zénith de Nancy,
+        # 'Salle Erasme' au PMC...) : stockée à part, pas dans le complément.
+        salle = ""
+        if re.match(r"^(amphith[ée][âa]tre\b|grande salle\b|salle\s+\S|auditorium\b"
+                    r"|rotonde\b|foyer\b|espace\s+\S|club\b)", complement, re.I):
+            salle, complement = complement, ""
         image, lien = _media_avant(t_el, cfg["url"], mots=mots)
         # Lien de la carte attribué PAR TITRE (titre -> slug de son affiche) :
         # la recherche en arrière attrapait l'affiche de la carte voisine
@@ -1065,6 +1187,7 @@ def scraper_zenith(nom: str) -> list[dict]:
                 collecte[cle] = {**ev, **{k: v for k, v in
                                           (("heure", heure), ("statut_billetterie", statut),
                                            ("complement", complement), ("image", image),
+                                           ("salle", salle),
                                            ("url_evenement", lien)) if v and not ev[k]}}
                 continue
             collecte[cle] = _evenement(
@@ -1074,12 +1197,14 @@ def scraper_zenith(nom: str) -> list[dict]:
                 type_ev="Festival" if "festival" in type_ligne.lower() else "",
                 statut=statut,
                 complement=complement if d_ev == dates[0] else "",
-                image=image, url_evenement=lien)
+                salle=salle, image=image, url_evenement=lien)
     # Statut fiabilisé : la fiche porte <span class="bl-he__session-status
     # status">Annulé</span>, même quand la liste n'affiche aucun badge.
     # Fiches puis pages billetterie récupérées EN PARALLÈLE.
     a_relire = [ev for ev in collecte.values()
-                if not ev["statut_billetterie"] and ev["url_evenement"]]
+                if ev["url_evenement"]
+                and (not ev["statut_billetterie"] or not ev["prix"]
+                     or not ev["url_billetterie"])]
     fiches = _fiches_parallele([ev["url_evenement"] for ev in a_relire])
     a_tarifer = []
     for ev in a_relire:
@@ -1093,10 +1218,14 @@ def scraper_zenith(nom: str) -> list[dict]:
         # "en cas d'annulation" ne sont ni un report ni une annulation
         # (le sous-mot 'report'/'annul' suffisait -> faux Reporté, Zénith
         # de Strasbourg).
-        if re.search(r"\bannul[ée]", texte):
-            ev["statut_billetterie"] = "Annulé"
-        elif re.search(r"\breport[ée]", texte):
-            ev["statut_billetterie"] = "Reporté"
+        if not ev["statut_billetterie"]:
+            # Un statut déjà lu sur le listing ('Complet') n'est pas écrasé :
+            # pour ces événements la fiche sert surtout aux prix et au lien
+            # de billetterie (un complet a quand même un tarif affiché).
+            if re.search(r"\bannul[ée]", texte):
+                ev["statut_billetterie"] = "Annulé"
+            elif re.search(r"\breport[ée]", texte):
+                ev["statut_billetterie"] = "Reporté"
         # Lien billetterie : bouton 'Réserver' de la fiche (modal-booking__cta),
         # différent de la page événement. Repli : uniquement un lien DONT LE
         # TEXTE est un bouton de réservation (sinon on attrapait le premier
@@ -1151,6 +1280,15 @@ def scraper_zenith(nom: str) -> list[dict]:
             # 'à partir de' : le tarif normal le plus bas, d'autres tarifs
             # (carré or, réduit...) existent sur la page.
             ev["prix"] = f"à partir de {min(float(t.replace(',', '.')) for t in tarifs):g} €"
+    # Festivals hébergés (config 'festivals' de la source) : line-up et
+    # tarifs lus sur le site du festival, une ligne unique, même source.
+    for fest in cfg.get("festivals", []):
+        try:
+            ev_fest = _festival_lineup(nom, cfg, fest)
+        except requests.RequestException:
+            ev_fest = None
+        if ev_fest:
+            collecte[(ev_fest["date"], ev_fest["titre"].lower())] = ev_fest
     return list(collecte.values())
 
 
