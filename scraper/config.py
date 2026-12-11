@@ -80,7 +80,7 @@ SOURCES = {
     "Eden Sausheim": {
         "nom": "Eden Sausheim", "parseur": "eden",
         "url": "https://www.eden-sausheim.com/",
-        "lieu": "Espace Dolfus & Noack", "ville": "Sausheim, France", "dept": "68 – Haut-Rhin",
+        "lieu": "Ed&n Sausheim", "ville": "Sausheim, France", "dept": "68 – Haut-Rhin",
     },
     "Tanzmatten": {
         "nom": "Tanzmatten", "parseur": "tanzmatten",
@@ -167,13 +167,13 @@ SOURCES = {
         "lieu": "Marché Off", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
     },
     # Sites HTML classiques :
-    "Salle Europe": {
-        "nom": "Salle Europe", "parseur": "colmar",
+    "Salle Europe Colmar": {
+        "nom": "Salle Europe Colmar", "parseur": "colmar",
         "url": "https://theatre.colmar.fr/programmation",
         # NB : les filtres par catégorie (field_categories_target_id) ne
         # renvoient plus rien depuis la refonte du site : on scrape la page
         # générale (tous les spectacles à venir, tous styles confondus).
-        "lieu": "Salle Europe", "ville": "Colmar, France", "dept": "68 – Haut-Rhin",
+        "lieu": "Salle Europe Colmar", "ville": "Colmar, France", "dept": "68 – Haut-Rhin",
     },
     "Illiade": {
         "nom": "Illiade", "parseur": "illiade",
@@ -263,8 +263,11 @@ LIEUX_CANONIQUES = {
     "halle verriere": ("La Halle Verrière", "Meisenthal, France", "57 – Moselle"),
     "point d'eau": ("Le Point d'Eau", "Ostwald, France", "67 – Bas-Rhin"),
     # Pas d'alias 'zone51' : Zone51 est l'association, pas une salle.
-    "salle europe": ("Salle Europe", "Colmar, France", "68 – Haut-Rhin"),
-    "theatre colmar": ("Salle Europe", "Colmar, France", "68 – Haut-Rhin"),
+    "salle europe": ("Salle Europe Colmar", "Colmar, France", "68 – Haut-Rhin"),
+    "salle de spectacles europe": ("Salle Europe Colmar", "Colmar, France", "68 – Haut-Rhin"),
+    "theatre municipal de colmar": ("Théâtre Municipal de Colmar", "Colmar, France", "68 – Haut-Rhin"),
+    "theatre municipal": ("Théâtre Municipal de Colmar", "Colmar, France", "68 – Haut-Rhin"),
+    "theatre colmar": ("Salle Europe Colmar", "Colmar, France", "68 – Haut-Rhin"),
     "illiade": ("L'Illiade", "Illkirch-Graffenstaden, France", "67 – Bas-Rhin"),
     "marche off": ("Marché Off", "Strasbourg, France", "67 – Bas-Rhin"),
     "z7": ("Z7 Konzertfabrik", "Pratteln, Suisse", "Suisse"),
@@ -276,8 +279,8 @@ LIEUX_CANONIQUES = {
     "cameleon": ("Le Caméléon", "Sélestat, France", "67 – Bas-Rhin"),
     "grenze": ("La Grenze", "Strasbourg, France", "67 – Bas-Rhin"),
     "choucrouterie": ("Théâtre de la Choucrouterie", "Strasbourg, France", "67 – Bas-Rhin"),
-    "dolfus": ("Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
-    "eden": ("Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
+    "dolfus": ("Ed&n Sausheim", "Sausheim, France", "68 – Haut-Rhin"),
+    "eden": ("Ed&n Sausheim", "Sausheim, France", "68 – Haut-Rhin"),
     "peniche mecanique": ("La Péniche Mécanique", "Strasbourg, France", "67 – Bas-Rhin"),
     "nancy jazz pulsations": ("Nancy Jazz Pulsations", "Nancy, France", "54 – Meurthe-et-Moselle"),
     # Variantes vues chez les producteurs (See You Soon, Label LN) : tout le
@@ -289,7 +292,7 @@ LIEUX_CANONIQUES = {
     "poirel": ("Salle Poirel", "Nancy, France", "54 – Meurthe-et-Moselle"),
     "dome": ("Le Dôme", "Mutzig, France", "67 – Bas-Rhin"),
     "grun": ("Espace Grün", "Cernay, France", "68 – Haut-Rhin"),
-    "edn": ("Espace Dolfus & Noack", "Sausheim, France", "68 – Haut-Rhin"),
+    "edn": ("Ed&n Sausheim", "Sausheim, France", "68 – Haut-Rhin"),
     "sinne": ("Théâtre de la Sinne", "Mulhouse, France", "68 – Haut-Rhin"),
     "salamandre": ("La Salamandre", "Strasbourg, France", "67 – Bas-Rhin"),
     # 'pierre mess' couvre 'Messmer' ET la faute 'Messner' (Saint-Avold).
