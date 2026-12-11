@@ -29,6 +29,30 @@ def _mot_artiste_ok(mot: str, mots: set) -> bool:
     return mot in mots or (len(mot) >= 4 and any(m.startswith(mot) for m in mots))
 
 
+# Titres / artistes génériques qui signent un parse raté ou un placeholder
+# ('Infos à venir...', 'Event', 'Tarifs prévente : 35 euros...') : on tente
+# l'autre champ, sinon on jette l'événement.
+TITRES_CORBEILLE = re.compile(
+    r"^(infos? a venir|a venir|event\b|evenement\b|tarifs?\b|bientot|a suivre)")
+
+
+def _meme_affiche(a: dict, b: dict) -> bool:
+    """Vrai si deux événements (même date, même salle) portent la même
+    affiche : tous les mots de l'un se retrouvent dans l'autre (préfixe de
+    4 lettres minimum, mots génériques écartés). 'Bernard Lavilliers' ~
+    'Bernard Lavilliers Tour 2027' ; deux concerts distincts le même soir
+    ne se ressemblent pas."""
+    def mots(ev: dict) -> set:
+        return {w for w in normaliser(f"{ev.get('titre') or ''} "
+                                      f"{ev.get('artistes_brut') or ''}").split()
+                if w not in MOTS_GENERIQUES}
+    m_a, m_b = mots(a), mots(b)
+    if not m_a or not m_b:
+        return False
+    return (all(_mot_artiste_ok(w, m_b) for w in m_a)
+            or all(_mot_artiste_ok(w, m_a) for w in m_b))
+
+
 def fusionner_sources(evenements: list[dict]) -> list[dict]:
     """Un même concert annoncé par plusieurs sources (Zénith + Label LN +
     See You Soon...) ne doit donner qu'une ligne Notion : champs de la source
@@ -40,9 +64,17 @@ def fusionner_sources(evenements: list[dict]) -> list[dict]:
     groupes: dict[tuple, dict] = {}
     resultat: list[dict] = []
     for ev in evenements:
-        if not ev.get("titre") and not ev.get("artistes_brut"):
-            continue  # ni titre ni artistes : pas d'identité, on jette
-        tete, _ = tete_affiche(ev.get("titre") or ev["artistes_brut"])
+        titre = (ev.get("titre") or "").strip()
+        artistes = (ev.get("artistes_brut") or "").strip()
+        titre_ok = bool(titre) and not TITRES_CORBEILLE.match(normaliser(titre))
+        artistes_ok = bool(artistes) and not TITRES_CORBEILLE.match(normaliser(artistes))
+        if not titre_ok and not artistes_ok:
+            continue  # rien d'exploitable ('Infos à venir...', parse raté)
+        # L'un des deux champs est vide ou générique : l'autre sert d'affiche
+        # (ex : Z7 donne la date sans les artistes, le titre reste fiable).
+        ev["titre"] = titre if titre_ok else artistes
+        ev["artistes_brut"] = artistes if artistes_ok else ev["titre"]
+        tete, _ = tete_affiche(ev["titre"] or ev["artistes_brut"])
         cle = (ev["date"], normaliser(tete or ev["artistes_brut"]),
                normaliser(lieu_canonique(ev.get("lieu") or "",
                                          {"lieu": ""})["lieu"] or ev.get("lieu") or ""))
@@ -50,6 +82,15 @@ def fusionner_sources(evenements: list[dict]) -> list[dict]:
             resultat.append(ev)  # pas de titre : pas de fusion possible
             continue
         meilleur = groupes.get(cle)
+        if meilleur is None:
+            # Pas la même tête d'affiche exacte : même date + même salle et
+            # affiches compatibles ('Bernard Lavilliers' vs 'Bernard Lavilliers
+            # Tour 2027' venus de deux sources) -> même concert, on fusionne.
+            for cle_autre, cand in groupes.items():
+                if (cle_autre[0] == cle[0] and cle_autre[2] == cle[2]
+                        and _meme_affiche(cand, ev)):
+                    meilleur = cand
+                    break
         if meilleur is None:
             groupes[cle] = ev
             continue
@@ -60,7 +101,8 @@ def fusionner_sources(evenements: list[dict]) -> list[dict]:
             groupes[cle] = meilleur
         for champ in ("heure", "prix", "description", "url_billetterie",
                       "url_evenement", "image", "genres", "categorie",
-                      "statut_billetterie", "complement", "artistes_brut"):
+                      "statut_billetterie", "complement", "salle",
+                      "artistes_brut"):
             if not meilleur.get(champ) and ev.get(champ):
                 meilleur[champ] = ev[champ]
         meilleur["_sources"] = list(dict.fromkeys(
@@ -126,7 +168,23 @@ def main():
     parseur.add_argument("--envoyer", action="store_true", help="écrire dans Notion (sinon, simple rapport)")
     parseur.add_argument("--dump", nargs="?", const="Laiterie", metavar="SOURCE",
                          help="afficher le texte brut d'une source (ex : --dump Grillen)")
+    parseur.add_argument("--dump-url", metavar="URL",
+                         help="afficher le texte d'une page précise (fiche événement), "
+                              "ex : --dump-url https://www.lamaisonbleue-stbg.com/evenements/...")
     args = parseur.parse_args()
+
+    if args.dump_url:
+        # Diagnostic d'une fiche (faux statut, billetterie, prix) sans
+        # relancer toute la collecte. Motif '<' : le GET direct est
+        # considéré insuffisant s'il ne contient pas de HTML -> on passe
+        # par le navigateur/relais comme pour une vraie fiche.
+        from bs4 import BeautifulSoup
+        from sources import _get_rendu
+        print(f"---- DEBUT DUMP {args.dump_url} ----")
+        print(BeautifulSoup(_get_rendu(args.dump_url, r"<"), "html.parser")
+              .get_text("\n", strip=True)[:8000])
+        print("---- FIN DUMP ----")
+        return
 
     evenements = collecter_toutes_sources()
     print(f"[collecte] {len(evenements)} événement(s) trouvé(s) dans les sources.")
@@ -236,6 +294,9 @@ def main():
                     # On n'écrit l'Heure que si le scraping en a trouvé une :
                     # jamais de vidage d'une Heure remplie à la main.
                     champs.add("🟢 Heure")
+                if ev.get("salle"):
+                    # Précision de salle quand le site en donne une.
+                    champs.add("🟢 Salle / Espace")
                 # Origines : la ligne accumule toutes ses sources (multi-select).
                 sources_ligne = list(ligne.get("sources") or [])
                 if ligne.get("source") and ligne.get("source") not in sources_ligne:
@@ -253,6 +314,7 @@ def main():
                                         "🟢 Billetterie": ligne.get("billetterie", ""),
                                         "🟢 Prix": ligne.get("prix", ""),
                                         "🟢 Description": ligne.get("description", ""),
+                                        "🟢 Salle / Espace": ligne.get("salle", ""),
                                         "🟢 Groupes": ligne.get("groupes", "")}.items():
                         if valeur:
                             champs.discard(col)
@@ -262,8 +324,12 @@ def main():
                 etiquettes = []
                 if ev["date"] != ligne.get("date", ""):
                     etiquettes.append("Date modifiée")
-                if (ev.get("heure") or "") != ligne.get("heure", ""):
+                if ev.get("heure") and ev["heure"] != ligne.get("heure", ""):
                     etiquettes.append("Heure modifiée")
+                elif not ev.get("heure") and ligne.get("heure"):
+                    # L'horaire a disparu du site : ne pas écraser l'heure de
+                    # la ligne, mais le signaler pour vérification.
+                    etiquettes.append("Heure à vérifier")
                 if normaliser(ev.get("lieu") or "") != normaliser(ligne.get("lieu", "")):
                     etiquettes.append("Lieu modifié")
                 if normaliser(ev.get("ville") or "") != normaliser(ligne.get("ville", "")):
