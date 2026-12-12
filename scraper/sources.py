@@ -3825,95 +3825,127 @@ def scraper_labelln(nom: str = "Label LN") -> list[dict]:
 
 
 @_avec_relais_si_vide
+@_avec_relais_si_vide
+@_avec_relais_si_vide
 def scraper_jazzdor(nom: str = "Jazzdor") -> list[dict]:
     """Jazzdor (association jazz, concerts répartis dans plusieurs salles de
-    Strasbourg) : cartes <a class="mosaique-evt-item"> portant
-    <h3 class="mosaique-evt-titre"> (artistes + nom du spectacle en <em>,
-    ou entre guillemets '« Soul Song »' sans <em>), spans evt-date-num/mois
-    ('16' / 'déc.' : PAS d'année -> annee_par_defaut), heure ('20H00'),
-    lieu (span de type 'term-...' : BNU, Fossé des Treize, Cheval Blanc,
-    Cité de la musique...), précision ('Auditorium'), affiche (srcset, src
-    n'étant qu'un placeholder data:image) et lien billetterie
-    (a.btn-ajout-panier). Une carte peut porter PLUSIEURS dates
-    ('lun. 19 avril / mar. 20 avril') : un événement par date."""
+    Strasbourg) : les classes de la mosaïque ne sont pas stables -> lecture
+    du TEXTE rendu (comme Colmar). Une carte commence par une date sur
+    3 lignes ('mer.' / '16' / 'déc.'), puis l'heure ('20H00', parfois
+    absente), le terme 'La saison !', la salle ('BNU', 'Fossé des
+    Treize',...), éventuellement 'Gratuit' (prix), puis le titre (artistes
+    puis nom du spectacle, entre guillemets ou sur les lignes suivantes) et
+    le lien 'tickets'. Une carte peut porter PLUSIEURS dates ('lun. 19
+    avril / mar. 20 avril', souvent sans heure) : un événement par date.
+    Une carte se termine à la 1re ancre dont le segment contient 'La
+    saison !' (les ancres précédentes n'étaient que des dates de plus de la
+    même carte). Les entêtes de mois ('janvier'...) du listing servent de
+    bornes. Les liens 'tickets' sont rattachés aux cartes dans l'ordre."""
     cfg = SOURCES[nom]
-    soup = BeautifulSoup(_get_rendu(cfg["url"], r"mosaique-evt"), "html.parser")
+    soup = BeautifulSoup(_get_rendu(cfg["url"], r"tickets|La saison"),
+                         "html.parser")
+    lignes = [l.strip() for l in soup.get_text("\n").split("\n") if l.strip()]
+
+    def est_ancre(l1, l2, l3):
+        return (bool(re.fullmatch(r"(?:lun|mar|mer|jeu|ven|sam|dim)\.",
+                                  l1 or "", re.I))
+                and bool(re.fullmatch(r"\d{1,2}", l2 or ""))
+                and bool(mois_depuis(l3 or "")))
+
+    est_mois = lambda l: (bool(re.fullmatch(r"[a-zéûôà]{3,}", l or ""))
+                          and bool(mois_depuis(l)))
+    ancres = [i for i in range(len(lignes) - 2)
+              if est_ancre(lignes[i], lignes[i + 1], lignes[i + 2])]
+    # Bornes de cartes : une carte va de sa 1re date à la fin du segment de
+    # l'ancre dont le bloc contient 'La saison !' (les segments d'ancres
+    # sans 'La saison !' ne sont que des dates supplémentaires).
+    cartes, deb = [], None
+    for k, i in enumerate(ancres):
+        fin = ancres[k + 1] if k + 1 < len(ancres) else len(lignes)
+        if deb is None:
+            deb = i
+        if any(l == "La saison !" for l in lignes[i:fin]):
+            cartes.append((deb, fin))
+            deb = None
+    if deb is not None:
+        cartes.append((deb, len(lignes)))
+    # Liens 'tickets' dans l'ordre du document : billetterie par carte.
+    billetteries = [urljoin(cfg["url"], a["href"])
+                    for a in soup.find_all("a", href=True)
+                    if normaliser(a.get_text(" ", strip=True)) == "tickets"]
     evenements, vus = [], set()
-    for carte in soup.find_all("a", class_=re.compile("mosaique-evt-item")):
-        h3 = carte.find(class_="mosaique-evt-titre") or carte.find("h3")
-        if h3 is None:
-            continue
-        # Titre : les artistes d'abord, le spectacle ensuite (<em> retiré
-        # du titre ; sinon guillemets '« Soul Song »' dans le texte).
-        spectacle = ""
-        em = h3.find("em")
-        if em is not None:
-            spectacle = em.get_text(" ", strip=True).strip("\"« »“”*")
-            em.extract()
-        artistes_txt = nettoyer_html(h3.get_text(" ", strip=True))
-        m_g = re.search(r"[«\"]([^»\"]{2,})[»\"]", artistes_txt)
-        if m_g:
-            spectacle = spectacle or m_g.group(1).strip()
-            artistes_txt = artistes_txt[:m_g.start()].strip(" \"« »-–—,.")
+    nb_tickets = 0  # liens 'tickets' consommés, dans l'ordre
+    for deb_c, fin_c in cartes:
+        seg = lignes[deb_c:fin_c]
+        # Dates de la carte : toutes les ancres AVANT 'La saison !'.
+        dates_ev, j = [], 0
+        while j < len(seg):
+            if est_ancre(seg[j], seg[j + 1] if j + 1 < len(seg) else None,
+                         seg[j + 2] if j + 2 < len(seg) else None):
+                dates_ev.append((int(seg[j + 1]), mois_depuis(seg[j + 2])))
+                j += 3
+                continue
+            if seg[j] == "La saison !":
+                break
+            j += 1
+        # Heure ('20H00') cherchée avant 'La saison !'.
+        heure = ""
+        for l in seg[:j]:
+            mh = re.fullmatch(r"(\d{1,2})\s*[Hh]\s*(\d{2})", l)
+            if mh:
+                heure = f"{int(mh.group(1)):02d}:{mh.group(2)}"
+                break
+        # Après 'La saison !' : la salle, éventuellement 'Gratuit' avant,
+        # puis le titre (jusqu'au lien 'tickets', à un entête de mois ou au
+        # pied de page).
+        idx_s = next((x for x, l in enumerate(seg) if l == "La saison !"), None)
+        salle, prix, titre_lignes, a_tickets = "", "", [], False
+        if idx_s is not None:
+            reste = seg[idx_s + 1:]
+            if reste and reste[0] == "Gratuit":
+                prix, reste = "Gratuit", reste[1:]
+            if reste:
+                salle = reste[0]
+                for l in reste[1:]:
+                    if normaliser(l) == "tickets":
+                        a_tickets = True
+                        break
+                    if re.match(r"^(Jazzdor|sc[eè]ne de musiques|Tel [+\d]"
+                                r"|Newsletter|Politique|Conditions|Plan du"
+                                r" site|Mentions|En indiquant|S'inscrire"
+                                r"|rue de Bitche)", l, re.I):
+                        break
+                    if est_mois(l):
+                        break  # entête de mois du listing
+                    titre_lignes.append(l)
+        titre = " ".join(titre_lignes).strip()
+        if not (dates_ev and salle and titre):
+            continue  # segment menu ou pied de page, pas une carte
+        # Titre : artistes + spectacle (lignes suivantes, ou guillemets
+        # dans une seule ligne : 'Papanosh "Yes I Are"').
+        if len(titre_lignes) >= 2:
+            artistes_txt = titre_lignes[0].strip(" \"« »")
+            spectacle = " ".join(titre_lignes[1:]).strip(" \"« »")
+        else:
+            artistes_txt, spectacle = titre, ""
+            m_g = re.search(r"[«\"]([^»\"]{2,})[»\"]", titre)
+            if m_g:
+                spectacle = m_g.group(1).strip()
+                artistes_txt = titre[:m_g.start()].strip(" \"« »-–—,.")
         artistes_txt = artistes_txt or spectacle
         if not artistes_txt:
             continue
         tete, complement = tete_affiche(artistes_txt)
         if spectacle:
             complement = f"{spectacle} ({complement})" if complement else spectacle
-        # Dates : la carte peut en porter plusieurs (plusieurs
-        # 'date-container') -> un événement par date.
-        dates_ev = []
-        for dc in carte.find_all(class_="date-container"):
-            n_j = dc.find(class_="evt-date-num")
-            n_m = dc.find(class_="evt-date-mois")
-            if n_j is None or n_m is None:
-                continue
-            jour_txt = re.sub(r"\D", "", n_j.get_text())
-            mois = mois_depuis(n_m.get_text())
-            if jour_txt.isdigit() and mois:
-                dates_ev.append((int(jour_txt), mois))
-        if not dates_ev:
-            n_j, n_m = carte.find(class_="evt-date-num"), carte.find(class_="evt-date-mois")
-            if n_j is not None and n_m is not None:
-                jour_txt = re.sub(r"\D", "", n_j.get_text())
-                mois = mois_depuis(n_m.get_text())
-                if jour_txt.isdigit() and mois:
-                    dates_ev.append((int(jour_txt), mois))
-        if not dates_ev:
-            continue
-        heure = ""
-        for sp in carte.find_all("span"):
-            t = sp.get_text(" ", strip=True)
-            if re.fullmatch(r"\d{1,2}\s*[Hh]\s*\d{2}", t):
-                heure = heure_normale(t)
-                break
-        # Lieu + précision : spans de type 'term-...' ; le premier est la
-        # salle ('BNU'), le suivant la précision ('Auditorium'). Si le
-        # premier n'est pas une salle connue mais le second l'est, on
-        # inverse ('La saison !' peut précéder la salle).
-        items = [sp.get_text(" ", strip=True)
-                 for sp in carte.find_all("span",
-                                          class_=re.compile("mosaique-evt-type-item"))
-                 if sp.get_text(" ", strip=True)
-                 and sans_accents(sp.get_text(" ", strip=True)).lower() != "la saison"]
-        lieu_txt = items[0] if items else ""
-        salle = items[1] if len(items) > 1 else ""
-        ou = lieu_canonique(lieu_txt, {"lieu": "", "ville": "", "dept": ""})
-        if not ou["lieu"] and salle:
-            ou2 = lieu_canonique(salle, {"lieu": "", "ville": "", "dept": ""})
-            if ou2["lieu"]:
-                ou, lieu_txt, salle = ou2, salle, lieu_txt
+        ou = lieu_canonique(salle, {"lieu": "", "ville": "", "dept": ""})
         if not ou["lieu"]:
-            ou = {"lieu": lieu_txt, "ville": cfg["ville"],
+            ou = {"lieu": salle, "ville": cfg["ville"],
                   "departement": cfg.get("dept", "")}
-        image = _nettoyer_img(img, cfg["url"]) \
-            if (img := carte.find("img")) is not None else ""
-        a_bil = (carte.find("a", class_=re.compile("btn-ajout-panier"))
-                 or carte.find("a", string=re.compile("tickets", re.I)))
-        url_bil = urljoin(cfg["url"], a_bil["href"]) \
-            if a_bil is not None and a_bil.get("href") else ""
-        href = urljoin(cfg["url"], carte.get("href") or "")
+        url_bil = ""
+        if a_tickets and nb_tickets < len(billetteries):
+            url_bil = billetteries[nb_tickets]
+            nb_tickets += 1
         for jour, mois in dates_ev:
             if not 1 <= jour <= 31:
                 continue
@@ -3927,8 +3959,8 @@ def scraper_jazzdor(nom: str = "Jazzdor") -> list[dict]:
                 continue
             evenements.append(_evenement(
                 nom, cfg, tete, artistes_txt, date_ev, heure,
-                complement=complement, genres="Jazz", salle=salle,
-                lieu=ou, image=image, url_evenement=href, url_billetterie=url_bil))
+                complement=complement, genres="Jazz", prix=prix,
+                lieu=ou, url_billetterie=url_bil))
     return evenements
 
 
