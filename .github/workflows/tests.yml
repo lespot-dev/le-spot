@@ -2,6 +2,8 @@
 # et SANS envoi. Lancement : onglet Actions -> 'Tests source' -> Run
 # workflow -> saisir le nom de la source (ex : Unistra, Grillen, Jazzdor).
 # Mêmes versions d'actions et même cache Chromium que collecte.yml.
+# Les dumps complets (dump-*.txt, dump-*.html) sont joints au run en
+# pièces jointes (artifacts) : téléchargeables depuis la page du run.
 name: Tests source
 
 on:
@@ -33,4 +35,14 @@ jobs:
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
-        run: python scraper/test_source.py "${{ inputs.source }}"
+        run: python scraper/test_source.py "${{ inputs.source }}" --html
+      - name: Joindre les dumps complets au run
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dumps
+          path: |
+            dump-*.txt
+            dump-*.html
+          retention-days: 90
+          if-no-files-found: ignore
