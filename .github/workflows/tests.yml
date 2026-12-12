@@ -1,0 +1,36 @@
+# Test isolé d'une source : dump + essai du parseur, SANS collecte complète
+# et SANS envoi. Lancement : onglet Actions -> 'Tests source' -> Run
+# workflow -> saisir le nom de la source (ex : Unistra, Grillen, Jazzdor).
+# Mêmes versions d'actions et même cache Chromium que collecte.yml.
+name: Tests source
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: 'Nom de la source à tester (ex : Unistra, Grillen, BNU)'
+        required: true
+        default: 'Unistra'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Cache du navigateur Chromium
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: chromium-${{ runner.os }}-v1
+      - name: Installer les dépendances
+        run: pip install -r scraper/requirements.txt
+      - name: Installer Chromium (rendu des sites en JavaScript, gratuit et local)
+        run: python -m playwright install --with-deps chromium
+      - name: Tester la source
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+        run: python scraper/test_source.py "${{ inputs.source }}"
