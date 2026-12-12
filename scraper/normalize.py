@@ -3,7 +3,7 @@ import re
 import unicodedata
 from difflib import SequenceMatcher
 
-from config import MOTS_CLES_CATEGORIE, PSEUDO_MOTS
+from config import MOTS_CLES_CATEGORIE, PSEUDO_MOTS, STYLES_ALIASES
 
 SEPARATEURS = re.compile(r"\s*(?:\+|&|/|,|avec|feat\.?|featuring|vs\.?)\s*", re.IGNORECASE)
 
@@ -61,6 +61,12 @@ def detecter_categorie(genres: str) -> str:
     texte = normaliser(genres or "")
     if not texte:
         return ""
+    # Styles composés des sites ('Métalcore', 'Post-hardcore'...) : chaque
+    # alias reconnu (STYLES_ALIASES, config.py) injecte ses mots-clés AVANT
+    # le scoring, sinon le style reste inconnu et la catégorie sort vide.
+    for style, alias in STYLES_ALIASES.items():
+        if normaliser(style) in texte:
+            texte += " " + normaliser(alias)
     mots = set(texte.split())
     scores = {categorie: 0 for categorie in MOTS_CLES_CATEGORIE}
     for categorie, cles in MOTS_CLES_CATEGORIE.items():
