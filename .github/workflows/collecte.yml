@@ -2,11 +2,11 @@ name: Collecte quotidienne
 
 on:
   schedule:
-    - cron: "0 4 * * *" # 5h00 heure de Paris en hiver (UTC+1). En Ã©tÃ© : 3h UTC = 5h aussi.
+    - cron: "0 4 * * *" # 5h00 heure de Paris en hiver (UTC+1). En été : 3h UTC = 5h aussi.
   workflow_dispatch:
     inputs:
       arguments:
-        description: 'Arguments en plus (ex : --dump "Halle VerriÃ¨re" pour dÃ©boguer)'
+        description: 'Arguments en plus (ex : --dump "Halle Verrière" pour déboguer)'
         required: false
         default: ""
 
@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Versions Node 24 : les anciennes (checkout@v4, setup-python@v5,
-      # cache@v4) dÃ©clenchaient le warning 'Node.js 20 is deprecated' en fin
+      # cache@v4) déclenchaient le warning 'Node.js 20 is deprecated' en fin
       # de run. cache@v5 corrige aussi le warning punycode du cleanup.
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -26,7 +26,7 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: chromium-${{ runner.os }}-v1
-      - name: Installer les dÃ©pendances
+      - name: Installer les dépendances
         run: pip install -r scraper/requirements.txt
       - name: Installer Chromium (rendu des sites en JavaScript, gratuit et local)
         run: python -m playwright install --with-deps chromium
