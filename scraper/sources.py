@@ -8,10 +8,10 @@ import threading
 import time
 import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import date
+from datetime import date, timedelta
 
 import requests
-from bs4 import BeautifulSoup, Comment, Doctype, NavigableString
+from bs4 import BeautifulSoup, Comment, Doctype, NavigableString, Tag
 from urllib.parse import quote, urljoin
 
 from config import FESTIVELS_TITRES, LIEUX_CANONIQUES, SOURCES
@@ -195,9 +195,19 @@ def _img_avant(el, url_page: str, mots=()) -> str:
 
 
 def annee_par_defaut(jour: int, mois: int) -> int:
-    """Année d'une date sans année : cette année si à venir, sinon la suivante."""
+    """Année d'une date sans année : cette année si à venir, ou passée
+    depuis peu (30 jours) : l'événement resté en ligne sera alors filtré
+    comme déjà passé au lieu de créer un fantôme un an plus tard
+    (Grillen : '09 décembre' lu 2027 au lieu de 2026). Au-delà, c'est une
+    récurrence annuelle encore lointaine : année suivante."""
     aujourdhui = date.today()
-    return aujourdhui.year if (mois, jour) >= (aujourdhui.month, aujourdhui.day) else aujourdhui.year + 1
+    try:
+        candidat = date(aujourdhui.year, mois, jour)
+    except ValueError:  # 29 février hors année bissextile
+        return aujourdhui.year + 1
+    if candidat >= aujourdhui - timedelta(days=30):
+        return aujourdhui.year
+    return aujourdhui.year + 1
 
 
 def lieu_canonique(texte: str, defaut: dict) -> dict:
@@ -1532,6 +1542,16 @@ def scraper_grillen(nom: str = "Grillen") -> list[dict]:
             titre = titre.split(f" {entree['orga']}", 1)[0]
         else:
             titre = re.sub(r"\s+par\s+[^+]*$", "", titre).strip()
+        # 'REPORT : ARKONA + SETH + ...' : ancienne date d'un concert
+        # reporté (la nouvelle date est déjà suivie par les autres
+        # sources) : on écarte la ligne parasite. 'ANNULÉ : ...' : gardé
+        # avec le statut, l'information d'annulation n'existe que là.
+        if re.match(r"^(?:report[ée]s?|reporte)\b\s*:", titre, re.I):
+            continue
+        m_statut = re.match(r"^annul[ée]e?\s*:\s*(.+)$", titre, re.I)
+        statut = ""
+        if m_statut:
+            statut, titre = "Annulé", m_statut.group(1).strip()
         tete, complement = tete_affiche(titre)
         artistes = [g.strip() for g in re.split(r"\s+\+\s+", tete) if g.strip()]
         if not artistes:
@@ -1552,6 +1572,7 @@ def scraper_grillen(nom: str = "Grillen") -> list[dict]:
             description = entree["titre"].split(f" {entree['orga']}", 1)[1].strip(" .,-–—")[:1000]
         evenements.append(_evenement(
             nom, cfg, titre, " + ".join(artistes), date_ev, heure,
+            statut=statut,
             categorie=detecter_categorie(entree["genre"]), genres=entree["genre"],
             complement=complement, description=description,
             lieu=lieu_canonique(entree["infos"], cfg), image=entree["img"],
@@ -2963,28 +2984,46 @@ def scraper_illiade(nom: str = "Illiade") -> list[dict]:
 
 def scraper_z7(nom: str = "Z7 Pratteln") -> list[dict]:
     """Z7 Konzertfabrik (Pratteln, CH) : calendrier en bas de la page d'accueil,
-    une ancre /fr/event/... par événement, date 'sam 5. Déc' juste avant."""
+    une ancre /fr/event/... par événement, date 'sam 5. Déc' juste avant.
+    Rendu navigateur en secours : le site renvoie parfois une coquille en
+    direct (0 événement au run du 12/12/2026 alors que la page existe)."""
     cfg = SOURCES[nom]
-    soup = BeautifulSoup(http_get(cfg["url"]), "html.parser")
+    soup = BeautifulSoup(
+        _get_rendu(cfg["url"], motif=r"/fr/event/"), "html.parser")
     evenements, vus = [], set()
     en_attente = []  # (événement, url de fiche) : image/prix lus après
     for a in soup.find_all("a", href=re.compile(r"/fr/event/[^/?#]+/?$")):
+        h = a.find(["h1", "h2", "h3", "h4"])
+        titre_txt = (h or a).get_text(" ", strip=True)
+        # Bouton 'Voir l'événement' ou lien sans titre : on ne CONSOMME pas
+        # l'URL (elle est partagée avec la carte-titre qui suit) ; l'ancien
+        # code l'ajoutait à 'vus' trop tôt et la carte-titre était sautée.
+        if not titre_txt or titre_txt.lower().startswith("voir l"):
+            continue
         href = urljoin(cfg["url"], a["href"])
         if href in vus:
             continue
         vus.add(href)
-        h = a.find(["h1", "h2", "h3", "h4"])
-        titre_txt = (h or a).get_text(" ", strip=True)
-        if not titre_txt:
+        # Date DANS LE BLOC de la carte : textes précédant l'ancre, arrêtés
+        # à l'ancre /fr/event/ de la carte précédente. L'ancienne fenêtre
+        # d'éléments (avant=8) débordait ou s'arrêtait trop tôt selon les
+        # cartes : des événements étaient sautés (aucune date trouvée) et
+        # d'autres héritaient de la date de la carte précédente (LaFee
+        # '12. Jan' lue 19 décembre, 'Strange Kind Of Women' lue 3 juin).
+        # 1re date du bloc = début de la carte ('ven 1. Oct – dim 3. Oct').
+        morceaux: list[str] = []
+        for el in a.previous_elements:
+            if isinstance(el, Tag) and el.name == "a" \
+                    and re.search(r"/fr/event/", el.get("href", "")):
+                break  # ancre d'une autre carte : le bloc est complet
+            if isinstance(el, NavigableString):
+                morceaux.append(str(el))
+        bloc = " ".join(reversed(morceaux))
+        m = re.search(r"(?:lun|mar|mer|jeu|ven|sam|dim)\s*(\d{1,2})\.\s*([a-zéûàôî]+)",
+                      bloc, re.I)
+        if not m or not (mois := mois_depuis(m.group(2))):
             continue
-        avant, _ = _textes_bornes(a, avant=8, apres=4)
-        # La date 'sam 5. Déc' la plus PROCHE (avant = la plus proche d'abord) :
-        # en parcourant l'ordre chronologique on héritait de la date de la
-        # carte précédente (Death Angel/Queensrÿche sur le même jour).
-        jour, mois = _premiere_date(r"(?:lun|mar|mer|jeu|ven|sam|dim)\s*(\d{1,2})\.\s*([a-zéûàôî]+)",
-                                    " ".join(avant))
-        if not mois:
-            continue
+        jour = int(m.group(1))
         # Titre + premières parties : 'Death Angel' + 'Vio-Lence · Xonor'
         # -> 'Death Angel + Vio-Lence + Xonor'.
         reste = a.get_text(" ", strip=True)
