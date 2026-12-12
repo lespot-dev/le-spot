@@ -104,6 +104,11 @@ SOURCES = {
     "Grillen": {
         "nom": "Grillen", "parseur": "grillen",
         "url": "https://grillen.colmar.fr/agenda",
+        # Le listing n'affiche qu'une fenêtre de cartes ; le bouton 'Voir
+        # plus' charge la suite en Ajax sans changer d'URL. Sans lui, la
+        # liste s'arrêtait au 5 février (The Ocean du 17 février absent
+        # de la source 'Le Grillen').
+        "cliques": "voir plus|load more",
         "lieu": "Le Grillen", "ville": "Colmar, France", "dept": "68 – Haut-Rhin",
     },
     "Headbang": {
@@ -291,6 +296,32 @@ SOURCES = {
         "villes_gardees": ["strasbourg", "sausheim", "colmar", "mutzig",
                            "ludres", "nancy", "metz", "amnéville", "thionville"],
     },
+    # Strasbourg : associations / institutions multi-lieux.
+    "Jazzdor": {
+        "nom": "Jazzdor", "parseur": "jazzdor",
+        "url": "https://jazzdor.com/fr/jazzdor-la-saison",
+        # Association jazz : le lieu CHANGE à chaque carte (BNU, Fossé des
+        # Treize, Cheval Blanc, Cité de la musique...), il est lu sur la
+        # carte (span de type 'term-'), pas fixé ici.
+        "lieu": "", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
+    "BNU": {
+        "nom": "BNU", "parseur": "bnu",
+        "url": "https://billetterie.bnu.fr/agenda?id_categ=5",
+        # Billetterie de la Bibliothèque nationale et universitaire
+        # (Université de Strasbourg, plateforme Sonic) : rendu 100 % côté
+        # navigateur, le GET direct ne renvoie qu'une coquille -> secours
+        # navigateur/relais automatique (motif absent du direct).
+        "lieu": "BNU", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
+    "Unistra": {
+        "nom": "Unistra", "parseur": "unistra",
+        "url": "https://www.unistra.fr/fr/agenda?types%5B%5D=184&listing_display=card",
+        # Agenda de l'Université de Strasbourg (Drupal, filtre 'Concert') :
+        # le lieu est sur la FICHE ('Eglise Saint-Pierre le vieux - Espace
+        # Nootoos'...), pas sur la carte.
+        "lieu": "", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
     # À reprendre plus tard : "Shotgun" (shotgun.live : SPA derrière un mur de
     # cookies RGPD, même rendu navigateur ne sort que la politique de
     # cookies), "Péniche Mécanique" (pas d'infos exploitables), "Nancy Jazz
@@ -356,4 +387,14 @@ LIEUX_CANONIQUES = {
     "salamandre": ("La Salamandre", "Strasbourg, France", "67 – Bas-Rhin"),
     # 'pierre mess' couvre 'Messmer' ET la faute 'Messner' (Saint-Avold).
     "pierre mess": ("Centre Culturel Pierre Messmer", "Saint-Avold, France", "57 – Moselle"),
+    # Strasbourg : salles des sources Jazzdor / BNU / Unistra.
+    "bnu": ("BNU", "Strasbourg, France", "67 – Bas-Rhin"),
+    "bibliotheque nationale": ("BNU", "Strasbourg, France", "67 – Bas-Rhin"),
+    "fosse des treize": ("Fossé des Treize", "Strasbourg, France", "67 – Bas-Rhin"),
+    "cheval blanc": ("Le Cheval Blanc", "Strasbourg, France", "67 – Bas-Rhin"),
+    "cite de la musique": ("Cité de la musique et de la danse", "Strasbourg, France", "67 – Bas-Rhin"),
+    "planetarium": ("Planétarium du Jardin des Sciences", "Strasbourg, France", "67 – Bas-Rhin"),
+    # Unistra : 'Eglise Saint-Pierre le vieux - Espace Nootoos' -> nom canonique.
+    "nootoos": ("Nootoos - Église Saint-Pierre le Vieux", "Strasbourg, France", "67 – Bas-Rhin"),
+    "eglise saint pierre": ("Nootoos - Église Saint-Pierre le Vieux", "Strasbourg, France", "67 – Bas-Rhin"),
 }
