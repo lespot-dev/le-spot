@@ -20,7 +20,10 @@ RENOMMAGES = {
     "Catégorie": "🟢 Catégorie",
     "Date": "🟢 Date",
     "Type": "🟢 Type",
-    "Lieu / Salle": "🟢 Lieu / Salle",
+    "Lieu / Salle": "🟢 Lieu",
+    "🟢 Lieu / Salle": "🟢 Lieu",
+    "Salle / Espace": "🟢 Précision lieu",
+    "🟢 Salle / Espace": "🟢 Précision lieu",
     "Ville / Pays": "🟢 Ville / Pays",
     "Département / Pays": "🟢 Département / Pays",
     "Source": "🟢 Source",
@@ -124,11 +127,15 @@ class Notion:
             # Début et fin dans DEUX colonnes : plus simple à trier, filtrer
             # et réutiliser ('🟢 Heure' = début, inchangée).
             patch["🟢 Heure de fin"] = {"rich_text": {}}
-        if "🟢 Salle / Espace" not in existantes:
+        if not any(k in existantes for k in
+                   ("🟢 Lieu", "Lieu", "🟢 Lieu / Salle", "Lieu / Salle")):
+            patch["🟢 Lieu"] = {"rich_text": {}}
+        if not any(k in existantes for k in
+                   ("🟢 Précision lieu", "Salle / Espace", "🟢 Salle / Espace")):
             # Précision du lieu quand le site la donne : 'Amphithéâtre de
             # Plein Air' (Zénith de Nancy), 'Salle Erasme' (PMC),
             # 'Grande Salle' (L'Illiade)... vide sinon.
-            patch["🟢 Salle / Espace"] = {"rich_text": {}}
+            patch["🟢 Précision lieu"] = {"rich_text": {}}
         if "🟢 Groupes" not in existantes:
             patch["🟢 Groupes"] = {"rich_text": {}}  # 'A ; B ; C' (fléchage Artistes)
         # Existe déjà sous l'ancien nom '🔵 Statut à vérifier' ? Le
@@ -239,7 +246,7 @@ class Notion:
                     # 'bernard lavilliers' de l'autre)
                     "noms": [w for x in noms for w in normaliser(x).split()],
                     "date": self._date_debut(props.get("🟢 Date")),
-                    "lieu_norm": normaliser(self._texte(props.get("🟢 Lieu / Salle"))),
+                    "lieu_norm": normaliser(self._texte(props.get("🟢 Lieu"))),
                     "empreinte": empreinte_artistes(titre),
                     "lien_agenda": (props.get("🟢 Lien Google Agenda") or {}).get("url") or "",
                     "url": ((props.get("🟢 Lien événement") or props.get("🟢 Billetterie")) or {}).get("url") or "",
@@ -249,8 +256,8 @@ class Notion:
                     "sources": self._multi(props.get("🟢 Source")),
                     "heure": self._texte(props.get("🟢 Heure")),
                     "heure_fin": self._texte(props.get("🟢 Heure de fin")),
-                    "salle": self._texte(props.get("🟢 Salle / Espace")),
-                    "lieu": self._texte(props.get("🟢 Lieu / Salle")),
+                    "salle": self._texte(props.get("🟢 Précision lieu")),
+                    "lieu": self._texte(props.get("🟢 Lieu")),
                     "ville": self._texte(props.get("🟢 Ville / Pays")),
                     "prix": self._texte(props.get("🟢 Prix")),
                     "billetterie": (props.get("🟢 Billetterie") or {}).get("url") or "",
@@ -317,7 +324,7 @@ class Notion:
             # Titre complet ; les Groupes sont remplis à partir de la tête d'affiche.
             "🟢 Artiste / Groupe": {"title": [{"text": {"content": ev.get("titre") or ev["artistes_brut"]}}]},
             "🟢 Date": {"date": {"start": debut}},
-            "🟢 Lieu / Salle": {"rich_text": [{"text": {"content": ev.get("lieu", "")}}]},
+            "🟢 Lieu": {"rich_text": [{"text": {"content": ev.get("lieu", "")}}]},
             "🟢 Ville / Pays": {"rich_text": [{"text": {"content": ev.get("ville", "")}}]},
             "🟢 Type": {"select": {"name": ev.get("type", "Concert")}},
             "🔵 Validation": {"select": {"name": ev.get("validation", "À vérifier")}},
@@ -339,7 +346,7 @@ class Notion:
         if ev.get("salle"):
             # Précision du lieu ('Amphithéâtre de Plein Air'...) ; vide -> non
             # écrit (une précision remplie à la main n'est pas effacée).
-            proprietes["🟢 Salle / Espace"] = {"rich_text": [{"text": {"content": ev["salle"][:200]}}]}
+            proprietes["🟢 Précision lieu"] = {"rich_text": [{"text": {"content": ev["salle"][:200]}}]}
         if groupes:
             # Tous les groupes dans UNE colonne, séparés par ' ; '.
             proprietes["🟢 Groupes"] = {"rich_text": [
