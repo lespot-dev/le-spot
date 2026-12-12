@@ -7,8 +7,8 @@ from config import MOTS_CLES_CATEGORIE, PSEUDO_MOTS, STYLES_ALIASES
 
 SEPARATEURS = re.compile(r"\s*(?:\+|&|/|,|avec|feat\.?|featuring|vs\.?)\s*", re.IGNORECASE)
 
-# Mentions qui ne sont pas des artistes : à exclure des groupes.
-# ('premiere partie' : les titres du Noumatrouff finissent par '+ PREMIÈRE PARTIE'.)
+# Mentions qui ne sont pas des artistes : Ã  exclure des groupes.
+# ('premiere partie' : les titres du Noumatrouff finissent par '+ PREMIÃRE PARTIE'.)
 GROUPES_EXCLUS = re.compile(r"^(guests?|guest list|a venir|1ere partie|premiere partie"
                             r"|autres?|invite[s]?|annule)$", re.IGNORECASE)
 
@@ -18,7 +18,7 @@ def sans_accents(texte: str) -> str:
 
 
 def groupe_valide(nom: str) -> bool:
-    """Filtre les mentions non-artistes : '1ère partie', 'Guest', 'à venir'..."""
+    """Filtre les mentions non-artistes : '1Ã¨re partie', 'Guest', 'Ã  venir'..."""
     n = sans_accents(nom or "").lower().strip()
     return len(n) > 1 and not GROUPES_EXCLUS.match(n)
 
@@ -30,14 +30,14 @@ def normaliser(texte: str) -> str:
 
 
 def noms_artistes(brut: str) -> list[str]:
-    """Découpe 'KADAVAR + SCOTT HEPPLE AND THE SUN BAND' en liste de noms."""
+    """DÃ©coupe 'KADAVAR + SCOTT HEPPLE AND THE SUN BAND' en liste de noms."""
     brut = re.sub(r"\(.*?\)", " ", brut or "")
     parts = [p.strip() for p in SEPARATEURS.split(brut) if p.strip()]
     return parts or ([brut.strip()] if brut and brut.strip() else [])
 
 
 def empreinte_artistes(brut: str) -> str:
-    """Noms normalisés, triés alphabétiquement et concaténés.
+    """Noms normalisÃ©s, triÃ©s alphabÃ©tiquement et concatÃ©nÃ©s.
 
     'Kadavar, Scott Hepple & The Sun Band' == 'KADAVAR + SCOTT HEPPLE AND THE SUN BAND'.
     """
@@ -52,18 +52,18 @@ def similarite(a: str, b: str) -> float:
 
 
 def detecter_categorie(genres: str) -> str:
-    """Score les catégories par mots-clés trouvés dans les genres.
+    """Score les catÃ©gories par mots-clÃ©s trouvÃ©s dans les genres.
 
-    Un mot-clé peut être une expression ('musique du monde'). Les pseudo-mots
-    (PSEUDO_MOTS) ajoutent un point à leur catégorie sans disparaître du
-    décompte : 'Hip-hop' (-> {Flow}) matche aussi 'hip'/'hop'.
+    Un mot-clÃ© peut Ãªtre une expression ('musique du monde'). Les pseudo-mots
+    (PSEUDO_MOTS) ajoutent un point Ã  leur catÃ©gorie sans disparaÃ®tre du
+    dÃ©compte : 'Hip-hop' (-> {Flow}) matche aussi 'hip'/'hop'.
     """
     texte = normaliser(genres or "")
     if not texte:
         return ""
-    # Styles composés des sites ('Métalcore', 'Post-hardcore'...) : chaque
-    # alias reconnu (STYLES_ALIASES, config.py) injecte ses mots-clés AVANT
-    # le scoring, sinon le style reste inconnu et la catégorie sort vide.
+    # Styles composÃ©s des sites ('MÃ©talcore', 'Post-hardcore'...) : chaque
+    # alias reconnu (STYLES_ALIASES, config.py) injecte ses mots-clÃ©s AVANT
+    # le scoring, sinon le style reste inconnu et la catÃ©gorie sort vide.
     for style, alias in STYLES_ALIASES.items():
         if normaliser(style) in texte:
             texte += " " + normaliser(alias)
@@ -81,18 +81,18 @@ def detecter_categorie(genres: str) -> str:
 
 
 def tete_affiche(titre: str) -> tuple[str, str]:
-    """Extrait la tête d'affiche d'un titre d'événement.
+    """Extrait la tÃªte d'affiche d'un titre d'Ã©vÃ©nement.
 
     'GROUNDATION - Tribute to BOB MARLEY'      -> ('GROUNDATION', 'Tribute to BOB MARLEY')
-    'WORAKLS présente OVERTURE feat. X + Y'    -> ('WORAKLS', 'OVERTURE feat. X + Y')
+    'WORAKLS prÃ©sente OVERTURE feat. X + Y'    -> ('WORAKLS', 'OVERTURE feat. X + Y')
     'DIARY OF DREAMS + DAS ICH'                -> ('DIARY OF DREAMS + DAS ICH', '')
     Renvoie (tete, complement) ; complement vide si le titre est un simple nom.
     """
     titre = (titre or "").strip()
-    m = re.match(r"^(.+?)\s*[-–—]\s*(tribut\w*\s.+)$", titre, re.IGNORECASE)
+    m = re.match(r"^(.+?)\s*[-ââ]\s*(tribut\w*\s.+)$", titre, re.IGNORECASE)
     if m:
         return m.group(1).strip(), m.group(2).strip()
-    m = re.match(r"^(.+?)\s+(?:présente|presente|presents?)\s+(.+)$", titre, re.IGNORECASE)
+    m = re.match(r"^(.+?)\s+(?:prÃ©sente|presente|presents?)\s+(.+)$", titre, re.IGNORECASE)
     if m:
         return m.group(1).strip(), m.group(2).strip()
     return titre, ""
