@@ -188,6 +188,16 @@ def lieu_canonique(texte: str, defaut: dict) -> dict:
             "departement": defaut.get("dept", "")}
 
 
+def _sans_concert_de(titre: str) -> str:
+    """'Concert de Machin', "Concert d'Autre", 'Concert du Trio', 'Concert
+    des Soeurs' -> 'Machin', 'Autre', ... Le préfixe ne dit rien sur
+    l'affiche et polluait Groupes, l'empreinte de fusion et les pages
+    artiste (Marché Off titre tous ses concerts ainsi) : généralisé à
+    toutes les sources. 'Concert' seul n'est pas touché (jeté ailleurs)."""
+    m = re.match(r"^concert\s+(?:de|d'|du|des)\s+(.{2,})$", (titre or "").strip(), re.I)
+    return m.group(1).strip() if m else titre
+
+
 def _evenement(nom_source: str, cfg: dict, titre: str, artistes_brut: str, date_ev,
                heure: str, categorie: str = "", genres: str = "", statut: str = "",
                complement: str = "", image: str = "", lieu: dict | None = None,
@@ -206,6 +216,10 @@ def _evenement(nom_source: str, cfg: dict, titre: str, artistes_brut: str, date_
                         {"lieu": ou.get("lieu", ""), "ville": ou.get("ville", ""),
                          "dept": ou.get("departement", cfg.get("dept", ""))})
     titre, artistes_brut = nettoyer_html(titre), nettoyer_html(artistes_brut)
+    # 'Concert de Machin' -> 'Machin' (voir _sans_concert_de) : titre ET
+    # artistes, pour des Groupes et des fusions propres.
+    titre = _sans_concert_de(titre)
+    artistes_brut = _sans_concert_de(artistes_brut)
     complement, description = nettoyer_html(complement), nettoyer_html(description)
     salle = nettoyer_html(salle)  # précision du lieu ('Amphithéâtre de Plein Air'...)
     heure = heure_normale(heure)
