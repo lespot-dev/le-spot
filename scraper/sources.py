@@ -4088,26 +4088,33 @@ def scraper_bnu(nom: str = "BNU") -> list[dict]:
 
 @_avec_relais_si_vide
 def scraper_unistra(nom: str = "Unistra") -> list[dict]:
-    """Agenda de l'Université de Strasbourg (Drupal, filtre 'Concert',
-    rendu côté serveur) : cartes .event-card. <time class="event-card__date"
+    """Agenda de l'Université de Strasbourg (Drupal, filtre 'Concert') :
+    les cartes sont un WEB COMPONENT <unistra-event-card> (pas un
+    div.event-card ni un article, d'où l'ancien 0 événement sur un rendu
+    pourtant correct). <time class="event-card__date"
     datetime="2026-12-13T16:30:00+0100"> porte la date ET l'heure de début ;
     time.event-card__duration ('Fin : 18h00') l'heure de fin ; le lien
-    a.event-card__link mène à la fiche. Le lieu n'est PAS sur la carte :
-    chaque fiche est relue en parallèle pour le <strong> du lieu ('Eglise
-    Saint-Pierre le vieux - Espace Nootoos' -> canonisé 'Nootoos - Église
-    Saint-Pierre le Vieux') et la description."""
+    a.event-card__link mène à la fiche. Le bloc 'Moments forts' épinglé
+    au-dessus du listing ignore le filtre 'Concert' de l'URL : on ne garde
+    que les cartes étiquetées 'Concert' (unistra-tag). Description et image
+    sont déjà sur la carte ; la fiche n'est relue que pour le lieu
+    (<strong> 'Eglise Saint-Pierre le vieux - Espace Nootoos' -> canonisé
+    'Nootoos - Église Saint-Pierre le Vieux')."""
     cfg = SOURCES[nom]
     soup = BeautifulSoup(_get_rendu(cfg["url"], r"event-card"), "html.parser")
     evenements, vus = [], set()
-    en_attente = []  # (événement, url de fiche) : lieu + description après
+    en_attente = []  # (événement, url de fiche) : lieu relu après
     for t_date in soup.find_all("time", class_="event-card__date"):
         m = re.match(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})",
                      t_date.get("datetime") or "")
         if not m:
             continue
-        carte = (t_date.find_parent(class_=re.compile(r"^event-card$"))
-                 or t_date.find_parent("article"))
+        carte = t_date.find_parent("unistra-event-card")
         if carte is None:
+            continue
+        etiquettes = [t.get_text(" ", strip=True).lower()
+                      for t in carte.find_all("unistra-tag")]
+        if etiquettes and not any("concert" in e for e in etiquettes):
             continue
         a = carte.find("a", class_="event-card__link") or carte.find("a", href=True)
         titre_el = carte.find(["h2", "h3", "h4"]) or a
@@ -4131,9 +4138,22 @@ def scraper_unistra(nom: str = "Unistra") -> list[dict]:
         if cle in vus:
             continue
         vus.add(cle)
+        # Description (div de l'inner) et image (img data-src, l'original
+        # ; src n'est qu'un proxy redimensionné) : déjà sur la carte.
+        description, image = "", ""
+        inner = carte.find(class_="event-card__inner")
+        if inner is not None and (div_desc := inner.find("div")) is not None:
+            description = nettoyer_html(div_desc.get_text(" ", strip=True))[:1000]
+        img = carte.find("img")
+        if img is not None:
+            src_img = img.get("data-src") or img.get("src") or ""
+            image = urljoin(cfg["url"], src_img) if src_img \
+                else _nettoyer_img(img, cfg["url"])
+        tete, complement = tete_affiche(titre)
         ev = _evenement(
-            nom, cfg, titre, titre, date_ev, heure, heure_fin=fin,
-            categorie=detecter_categorie("concert"),
+            nom, cfg, tete, tete, date_ev, heure, heure_fin=fin,
+            categorie=detecter_categorie("concert"), complement=complement,
+            description=description, image=image,
             url_evenement=url_ev, url_billetterie=url_ev,
             statut="Annulé" if re.search(r"\bannul", carte.get_text(" ", strip=True),
                                          re.I) else "")
