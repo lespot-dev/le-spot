@@ -35,6 +35,55 @@ MOTS_CLES_CATEGORIE = {
 # ("dark" volontairement absent : "Dark Music" peut être Revolt ou Neon -> choix manuel.)
 PSEUDO_MOTS = {"hip": "Flow", "hop": "Flow", "rnb": "Flow", "rock": "Echo", "groove": "Vibes", "world": "Vibes"}
 
+# Styles composés écrits par les sites ('#Métalcore' à la Laiterie, genres
+# PMC, Z7...) : chaque style reconnu dans les genres INJECTE ses mots-clés
+# avant le scoring de detecter_categorie (clé = style tel qu'affiché, valeur
+# = mots-clés déjà connus de MOTS_CLES_CATEGORIE). Un style manquant se
+# règle ICI (une ligne), pas dans MOTS_CLES_CATEGORIE. Exemple : sans la
+# 1re ligne, 'Métalcore' (I Prevail) ne donnait aucune catégorie.
+STYLES_ALIASES = {
+    "metalcore": "metal hardcore",
+    "post hardcore": "hardcore",
+    "death metal": "metal",
+    "black metal": "metal",
+    "doom metal": "metal doom",
+    "thrash metal": "metal thrash",
+    "nu metal": "metal",
+    "neo metal": "metal",
+    "stoner rock": "stoner",
+    "sludge": "doom",
+    "mathcore": "metal hardcore",
+    "screamo": "punk hardcore",
+    "emo": "punk hardcore",
+    "post punk": "punk",
+    "punk rock": "punk",
+    "hard rock": "rock",
+    "rock alternatif": "rock",
+    "rock progressif": "rock",
+    "psych rock": "rock",
+    "psychedelique": "rock",
+    "electro pop": "electro pop",
+    "synthpop": "electro pop",
+    "electronica": "electro",
+    "musique electronique": "electro",
+    "drum and bass": "drum dnb",
+    "jungle": "dnb",
+    "breakbeat": "bass",
+    "lo fi": "electro",
+    "hip hop": "rap",
+    "afro beat": "afrobeat",
+    "afro": "afrobeat",
+    "latino": "musique du monde",
+    "salsa": "musique du monde",
+    "cumbia": "musique du monde",
+    "klezmer": "musique du monde",
+    "fado": "musique du monde",
+    "rai": "musique du monde",
+    "vocal jazz": "jazz",
+    "jazz fusion": "jazz funk",
+    "electro jazz": "jazz electro",
+}
+
 # Soirées multi-artistes à typer "Festival" alors qu'aucun mot "festival"
 # n'apparaît dans leur titre (le début du titre est retiré avant la
 # séparation des artistes, ex. 'XPRESSION DUB #4 BRAIN DAMAGE...' ->
