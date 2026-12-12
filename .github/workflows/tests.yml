@@ -37,7 +37,7 @@ jobs:
           NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
         run: python scraper/test_source.py "${{ inputs.source }}" --html
       - name: Joindre les dumps complets au run
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: dumps
