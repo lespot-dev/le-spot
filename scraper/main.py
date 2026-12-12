@@ -53,6 +53,118 @@ def _meme_affiche(a: dict, b: dict) -> bool:
             or all(_mot_artiste_ok(w, m_a) for w in m_b))
 
 
+def _titres_proches(titre_a: str, titre_b: str) -> bool:
+    """Vrai si deux TITRES désignent le même concert : tous les mots de
+    l'un (hors mots génériques) se retrouvent dans l'autre. Cas visés :
+    'Hubert-Félix Thiéfaine' (agenda) ~ 'HUBERT FELIX THIEFAINE - Des
+    adieux.../' (site de salle), 'Arkona' ~ 'ARKONA + SETH + THE GREAT OLD
+    ONES'. Complète similarité() (qui exige 80 % de caractères communs :
+    trop strict quand un titre porte un nom de tournée)."""
+    def mots(titre: str) -> set:
+        return {w for w in normaliser(titre).split()
+                if len(w) >= 3 and w not in MOTS_GENERIQUES}
+    m_a, m_b = mots(titre_a), mots(titre_b)
+    if not m_a or not m_b:
+        return False
+    return (all(_mot_artiste_ok(w, m_b) for w in m_a)
+            or all(_mot_artiste_ok(w, m_a) for w in m_b))
+
+
+def fusionner_doublons_notion(notion: "Notion", lignes: list[dict]) -> set:
+    """Fusionne les lignes DÉJÀ en base qui décrivent le même concert :
+    même date + même lieu + titres proches ('titre proche + date identique +
+    lieu identique = fusion automatique'). La ligne gardée est celle qui
+    porte le lien Google Agenda (elle reste reliée à l'agenda), sinon la
+    première ; les champs vides sont complétés par l'autre ligne, les
+    sources s'accumulent, l'autre ligne est archivée (corbeille Notion).
+    Cas visés : la ligne agenda 'Hubert-Félix Thiéfaine' face à la ligne
+    site 'HUBERT FELIX THIEFAINE - Des adieux.../' créée pendant que la
+    base était vide, et le doublon Headbang 'Arkona' face à la ligne
+    fusionnée 'ARKONA + SETH + THE GREAT OLD ONES'."""
+    vivantes = [l for l in lignes
+                if l["validation"] != "Écarté" and l["date"] and l["titre"].strip()]
+    archivees = set()
+    for i, a in enumerate(vivantes):
+        if a["page_id"] in archivees:
+            continue
+        for b in vivantes[i + 1:]:
+            if b["page_id"] in archivees:
+                continue
+            if (b["date"] != a["date"] or not a["lieu_norm"]
+                    or b["lieu_norm"] != a["lieu_norm"]):
+                continue
+            if not _titres_proches(a["titre"], b["titre"]):
+                continue
+            if a["lien_agenda"] or not b["lien_agenda"]:
+                gardee, perdue = a, b
+            else:
+                gardee, perdue = b, a
+            fusion = {
+                "date": gardee["date"],
+                "titre": gardee["titre"] or perdue["titre"],
+                "artistes_brut": gardee["groupes"] or perdue["groupes"],
+                "heure": gardee["heure"] or perdue["heure"],
+                "heure_fin": gardee["heure_fin"] or perdue["heure_fin"],
+                "lieu": gardee["lieu"], "ville": gardee["ville"] or perdue["ville"],
+                "salle": gardee["salle"] or perdue["salle"],
+                "prix": gardee["prix"] or perdue["prix"],
+                "description": gardee["description"] or perdue["description"],
+                "categorie": gardee["categorie"] or perdue["categorie"],
+                "url_evenement": gardee["lien"] or perdue["lien"],
+                "url_billetterie": gardee["billetterie"] or perdue["billetterie"],
+                "image": gardee["image"] or perdue["image"],
+                "source": gardee["source"] or perdue["source"],
+                # Toutes les origines restent visibles (ex : Thiéfaine ->
+                # 'PMC Strasbourg', 'Label LN' ET 'Agenda Le Spot').
+                "_sources": list(dict.fromkeys(
+                    (gardee.get("sources") or []) + (perdue.get("sources") or [])
+                    + [s for s in (gardee["source"], perdue["source"]) if s])),
+            }
+            champs = {"🟢 Source"}
+            for col, avant, apres in (
+                    ("🟢 Heure", gardee["heure"], fusion["heure"]),
+                    ("🟢 Heure de fin", gardee["heure_fin"], fusion["heure_fin"]),
+                    ("🟢 Précision lieu", gardee["salle"], fusion["salle"]),
+                    ("🟢 Ville / Pays", gardee["ville"], fusion["ville"]),
+                    ("🟢 Prix", gardee["prix"], fusion["prix"]),
+                    ("🟢 Description", gardee["description"], fusion["description"]),
+                    ("🟢 Catégorie", gardee["categorie"], fusion["categorie"]),
+                    ("🟢 Lien événement", gardee["lien"], fusion["url_evenement"]),
+                    ("🟢 Billetterie", gardee["billetterie"], fusion["url_billetterie"]),
+                    ("🟢 Groupes", gardee["groupes"], fusion["artistes_brut"]),
+                    ("🔵 Image / visuel", gardee["image"], fusion["image"])):
+                if apres and not avant:
+                    champs.add(col)
+            try:
+                notion.mettre_a_jour(gardee["page_id"], fusion, champs)
+                notion.archiver(perdue["page_id"])
+                archivees.add(perdue["page_id"])
+                print(f" [doublon base] {fusion['date']} '{perdue['titre']}' fusionné "
+                      f"dans '{gardee['titre']}' (sources : "
+                      f"{', '.join(fusion['_sources'])}).")
+            except Exception as erreur:
+                print(f" [ECHEC] fusion de doublons {perdue['titre']} : {erreur}")
+            if perdue is a:
+                break
+    return archivees
+
+
+def trouver_doublon_possible(ev: dict, lignes: list[dict]):
+    """Ligne déjà en base : même jour, titres proches, mais LIEU DIFFÉRENT.
+    Même concert annoncé à deux endroits (ou changement de salle) : la
+    ligne est quand même créée et les DEUX lignes reçoivent l'étiquette
+    'Doublon à vérifier' ; une Validation 'Validé' les fera fusionner côté
+    agenda (fusionnerDoublonsValidees de Code.gs)."""
+    for ligne in lignes:
+        if ligne["date"] != ev["date"] or ligne["validation"] == "Écarté":
+            continue
+        if normaliser(ligne["lieu"]) == normaliser(ev.get("lieu") or ""):
+            continue  # même lieu : la passe 'titres' l'a déjà rattrapée
+        if ligne["titre"] and ev.get("titre") and _titres_proches(ligne["titre"], ev["titre"]):
+            return ligne
+    return None
+
+
 def fusionner_sources(evenements: list[dict]) -> list[dict]:
     """Un même concert annoncé par plusieurs sources (Zénith + Label LN +
     See You Soon...) ne doit donner qu'une ligne Notion : champs de la source
@@ -160,6 +272,17 @@ def trouver_correspondance(ev: dict, lignes: list[dict]):
         if ((noms_ev and all(_mot_artiste_ok(n, mots_ligne) for n in noms_ev))
                 or all(_mot_artiste_ok(n, mots_ev) for n in noms_ligne)):
             return ligne, "artistes"
+    # Passe 'titres' : même date + même salle et titres suffisamment
+    # proches, même sans nom d'artiste isolable. Règle : 'titre proche +
+    # date identique + lieu identique = fusion'. Cas visés : la ligne
+    # agenda 'Hubert-Félix Thiéfaine' face au titre site 'HUBERT FELIX
+    # THIEFAINE - Des adieux.../'.
+    for ligne in lignes:
+        if (ligne["date"] == ev["date"]
+                and ligne["lieu_norm"] == normaliser(ev["lieu"])
+                and ligne["titre"] and ev["titre"]
+                and _titres_proches(ligne["titre"], ev["titre"])):
+            return ligne, "titres"
     return None, None
 
 
@@ -214,6 +337,14 @@ def main():
     # fiche (métadonnées OpenGraph + texte), sans service externe.
     enrichir_avec_fiches(evenements)
 
+    # Exclusions génériques posées à la lecture des fiches ('One Woman Show'
+    # et stand-up typés 'ComedyEvent' par le site lui-même, toutes sources
+    # confondues) : retirés ici, avant la fusion et l'envoi.
+    ecartees = [ev for ev in evenements if ev.pop("_ecarter", False)]
+    if ecartees:
+        print(f"[collecte] {len(ecartees)} événement(s) écarté(s) "
+              "(hors musique : ComedyEvent).")
+
     # Un même concert annoncé par plusieurs sources (Zénith + Label LN +
     # See You Soon...) : une seule ligne, champs de la source la plus fiable.
     # APRÈS l'enrichissement : celui-ci corrige le titre Label LN depuis la
@@ -261,6 +392,11 @@ def main():
             notion.archiver(ligne["page_id"])
             print(f" [nettoyage] ligne sans titre archivée ({ligne['date']}).")
 
+    # Doublons DÉJÀ en base (même date + même lieu + titres proches) :
+    # fusion automatique AVANT le dédoublonnage, pour que les événements
+    # scrapés rattrapent la ligne survivante (agenda liée, sources cumulées).
+    ids_archives = fusionner_doublons_notion(notion, lignes)
+    lignes = [l for l in lignes if l["page_id"] not in ids_archives]
     creees, mises_a_jour = 0, 0
     for ev in evenements:
         # Garde renforcé : un titre/artiste sans AUCUNE lettre (lignes
@@ -271,10 +407,58 @@ def main():
             continue
         ligne, mode = trouver_correspondance(ev, lignes)
         if ligne is None:
+            doublon = trouver_doublon_possible(ev, lignes)
             try:
-                notion.creer(ev)
+                page_cree = notion.creer(ev)
                 creees += 1
                 print(f" [cree] {ev['date']} {ev['artistes_brut']}")
+                if doublon:
+                    # 'titre proche + date identique' mais lieux différents :
+                    # demande de VÉRIFICATION, pas de fusion. Les deux lignes
+                    # sont étiquetées ; une Validation 'Validé' les fera
+                    # fusionner côté agenda (Code.gs).
+                    ev_tag = dict(ev)
+                    ev_tag["_verifier"] = ["Doublon à vérifier"]
+                    try:
+                        notion.mettre_a_jour(page_cree["id"], ev_tag,
+                                             {"🔵 Modifications à vérifier"})
+                        manuels = [s for s in (doublon.get("a_verifier") or [])
+                                   if s in ("Statut à vérifier", "Traité")]
+                        ev_ancien = {"date": doublon["date"], "titre": doublon["titre"],
+                                     "artistes_brut": doublon["groupes"] or doublon["titre"]}
+                        ev_ancien["_verifier"] = manuels + ["Doublon à vérifier"]
+                        notion.mettre_a_jour(doublon["page_id"], ev_ancien,
+                                             {"🔵 Modifications à vérifier"})
+                        print(f" [doublon possible] {ev['date']} '{ev['titre']}' ~ "
+                              f"'{doublon['titre']}' (lieux différents) : à vérifier.")
+                    except Exception as erreur:
+                        print(f" [ECHEC] étiquette 'Doublon à vérifier' : {erreur}")
+                    # La ligne créée rejoint `lignes` : les événements
+                    # suivants (autres soirs d'une même tournée) s'y
+                    # rattachent au lieu de re-tagger le doublon.
+                    lignes.append({
+                        "page_id": page_cree["id"], "titre": ev["titre"],
+                        "premier": premier_artiste(ev),
+                        "noms": [w for x in noms_artistes(ev["artistes_brut"])
+                                 for w in normaliser(x).split()],
+                        "date": ev["date"], "lieu_norm": normaliser(ev["lieu"]),
+                        "empreinte": empreinte_artistes(ev["artistes_brut"]),
+                        "lien_agenda": "", "url": ev.get("url_evenement") or "",
+                        "image": "", "validation": "À vérifier",
+                        "source": ev["source"], "sources": [ev["source"]],
+                        "heure": ev.get("heure") or "",
+                        "heure_fin": ev.get("heure_fin") or "",
+                        "salle": ev.get("salle") or "", "lieu": ev.get("lieu") or "",
+                        "ville": ev.get("ville") or "", "prix": ev.get("prix") or "",
+                        "billetterie": ev.get("url_billetterie") or "",
+                        "lien": ev.get("url_evenement") or "",
+                        "groupes": " ; ".join(
+                            [g.strip() for g in re.split(r"\s+\+\s+", ev["artistes_brut"])
+                             if g.strip()][:5]),
+                        "description": ev.get("description") or "",
+                        "categorie": ev.get("categorie") or "",
+                        "a_verifier": ["Doublon à vérifier"],
+                    })
             except RuntimeError as erreur:
                 # Une ligne refusée par Notion n'arrête plus toute la collecte.
                 print(f" [ECHEC] {ev['date']} {ev['artistes_brut']} : {erreur}")
@@ -289,7 +473,7 @@ def main():
                           "🟢 Date", "🟢 Groupes",
                           # Lieu/ville suivent le site (changement de salle,
                           # déplacement...) : colonnes gérées par les scripts.
-                          "🟢 Lieu / Salle", "🟢 Ville / Pays"}
+                          "🟢 Lieu", "🟢 Ville / Pays"}
                 if ev.get("heure"):
                     # On n'écrit l'Heure que si le scraping en a trouvé une :
                     # jamais de vidage d'une Heure remplie à la main.
@@ -298,8 +482,9 @@ def main():
                     # Même règle pour l'heure de fin (colonne '🟢 Heure de fin').
                     champs.add("🟢 Heure de fin")
                 if ev.get("salle"):
-                    # Précision de salle quand le site en donne une.
-                    champs.add("🟢 Salle / Espace")
+                    # Précision de lieu quand le site en donne une
+                    # ('Salle Cassin' du PMC...).
+                    champs.add("🟢 Précision lieu")
                 # Origines : la ligne accumule toutes ses sources (multi-select).
                 sources_ligne = list(ligne.get("sources") or [])
                 if ligne.get("source") and ligne.get("source") not in sources_ligne:
@@ -317,7 +502,7 @@ def main():
                                         "🟢 Billetterie": ligne.get("billetterie", ""),
                                         "🟢 Prix": ligne.get("prix", ""),
                                         "🟢 Description": ligne.get("description", ""),
-                                        "🟢 Salle / Espace": ligne.get("salle", ""),
+                                        "🟢 Précision lieu": ligne.get("salle", ""),
                                         "🟢 Groupes": ligne.get("groupes", "")}.items():
                         if valeur:
                             champs.discard(col)
