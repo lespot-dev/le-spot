@@ -24,9 +24,13 @@ def groupe_valide(nom: str) -> bool:
 
 
 def normaliser(texte: str) -> str:
-    """Minuscule, sans accents ni ponctuation : 'La Laiterie' == 'la laiterie'."""
+    """Minuscule, sans accents ni ponctuation : 'La Laiterie' == 'la laiterie'.
+    La ponctuation est remplacée par UN espace (et non supprimée) :
+    'Hubert-Félix' et 'HUBERT FELIX' donnent les mêmes mots, et les
+    similarités ne sont plus faussées par les espaces multiples laissés
+    par les tirets (' - ') et points de suspension ('...')."""
     texte = sans_accents(texte or "").lower()
-    return re.sub(r"[^a-z0-9 ]+", " ", texte).strip()
+    return re.sub(r"[^a-z0-9]+", " ", texte).strip()
 
 
 def noms_artistes(brut: str) -> list[str]:
@@ -84,12 +88,19 @@ def tete_affiche(titre: str) -> tuple[str, str]:
     """Extrait la tête d'affiche d'un titre d'événement.
 
     'GROUNDATION - Tribute to BOB MARLEY'      -> ('GROUNDATION', 'Tribute to BOB MARLEY')
+    'HUBERT FELIX THIEFAINE - Des adieux.../'  -> ('HUBERT FELIX THIEFAINE', 'Des adieux.../')
     'WORAKLS présente OVERTURE feat. X + Y'    -> ('WORAKLS', 'OVERTURE feat. X + Y')
     'DIARY OF DREAMS + DAS ICH'                -> ('DIARY OF DREAMS + DAS ICH', '')
     Renvoie (tete, complement) ; complement vide si le titre est un simple nom.
+    Généralisé : tout 'ARTISTE - Reste' (tournée, hommage, spectacle) donne
+    l'artiste en tête et le reste en complément, pour TOUTES les sources :
+    l'empreinte de fusion ne doit pas contenir le nom de la tournée ('Bigflo
+    Oli Karma Tour' doit matcher le 'BigFlo & Oli' du site de la salle).
+    Le tiret doit être entouré d'espaces : 'X-MAS PARTY' (tiret intra-mot)
+    n'est pas coupé.
     """
     titre = (titre or "").strip()
-    m = re.match(r"^(.+?)\s*[-–—]\s*(tribut\w*\s.+)$", titre, re.IGNORECASE)
+    m = re.match(r"^(.+?)\s+[-–—]\s*(\S.+)$", titre)
     if m:
         return m.group(1).strip(), m.group(2).strip()
     m = re.match(r"^(.+?)\s+(?:présente|presente|presents?)\s+(.+)$", titre, re.IGNORECASE)
