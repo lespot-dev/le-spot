@@ -323,8 +323,9 @@ SOURCES = {
         "url": "https://billetterie.bnu.fr/agenda?id_categ=5",
         # Billetterie de la Bibliothèque nationale et universitaire
         # (Université de Strasbourg, plateforme Sonic) : rendu 100 % côté
-        # navigateur, le GET direct ne renvoie qu'une coquille -> secours
-        # navigateur/relais automatique (motif absent du direct).
+        # navigateur (aucun événement dans le HTML), le parseur lit donc
+        # directement l'API JSON /api/v2/shows?ids_category=5 (le 5 est
+        # repris de l'URL ?id_categ=5).
         "lieu": "BNU", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
     },
     "Unistra": {
