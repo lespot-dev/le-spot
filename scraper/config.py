@@ -449,6 +449,11 @@ LIEUX_CANONIQUES = {
     "pratteln": ("Z7 Konzertfabrik", "Pratteln, Suisse", "Suisse"),
     "pmc": ("PMC", "Strasbourg, France", "67 – Bas-Rhin"),
     "palais des congres": ("PMC", "Strasbourg, France", "67 – Bas-Rhin"),
+    # Eurométropole écrit le nom complet ('Palais de la Musique et des
+    # Congrès') : sans cet alias, ses doublons avec les autres sources du
+    # PMC restent 'lieux différents' et ne fusionnent pas.
+    "palais de la musique et des congres": ("PMC", "Strasbourg, France", "67 – Bas-Rhin"),
+    "palais de la musique": ("PMC", "Strasbourg, France", "67 – Bas-Rhin"),
     "parc expo": ("Parc des Expositions", "Strasbourg, France", "67 – Bas-Rhin"),
     "cameleon": ("Le Caméléon", "Sélestat, France", "67 – Bas-Rhin"),
     "grenze": ("La Grenze", "Strasbourg, France", "67 – Bas-Rhin"),
