@@ -4002,7 +4002,7 @@ def scraper_jazzdor(nom: str = "Jazzdor") -> list[dict]:
         href = urljoin(cfg["url"], a_t["href"])
         # Pages d'événement '/fr/<slug>' : pas les rubriques du menu
         # ('/fr/agenda', '/fr/pratique'...), pas la billetterie.
-        if not re.search(r"/(?:fr|en|de)/[a-z0-9-]+/?$", href, re.I) \\
+        if not re.search(r"/(?:fr|en|de)/[a-z0-9-]+/?$", href, re.I) \
                 or "billetterie" in href:
             continue
         t_cle = normaliser(h.get_text(" ", strip=True))
