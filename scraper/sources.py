@@ -304,6 +304,11 @@ def _prix_fiche(texte: str) -> str:
     25€', '24,5 €'...) -> '24,5 €'. Variantes de gratuité ('gratuit',
     'gratos', 'entrée libre', '0 €'...) -> 'Gratuit'. Sinon ''."""
     m_grat = re.search(r"gratuit|gratos|entr[ée]e\s+libre|prix\s+libre", texte, re.I)
+    # Plage de tarifs Eurométropole ('De 6€ à 62€') : lue telle quelle.
+    m_plage = re.search(r"de\s+(\d+(?:[.,]\d{1,2})?)\s*€\s*à\s+"
+                        r"(\d+(?:[.,]\d{1,2})?)\s*€", texte, re.I)
+    if m_plage and (not m_grat or m_plage.start() < m_grat.start()):
+        return f"De {m_plage.group(1)} € à {m_plage.group(2)} €"
     m = (re.search(r"tarif[^\d\n]{0,30}(\d+(?:[.,]\d{1,2})?)\s*€", texte, re.I)
          or re.search(r"pr[ée]-?vente\w*[^\d\n]{0,25}?(\d+(?:[.,]\d{1,2})?)\s*€", texte, re.I)
          or re.search(r"\b(\d+(?:[.,]\d{1,2})?)\s*€", texte))
@@ -544,6 +549,10 @@ DOMAINES_BILLETTERIE = (
     "shotgun.live", "mapado.com", "billetweb", "weezevent.com", "digitick.com",
     "ticketmaster", "fnacspectacles", "billetreduc", "dice.fm", "seetickets",
     "uidlik", "helloasso", "billetlibre", "guichet.com",
+    # themisweb.fr : plateforme de billetterie de l'Eurométropole
+    # (indiv.themisweb.fr, liens class='btn-billeterie' des fiches
+    # culture.strasbourg.eu).
+    "themisweb.fr",
 )
 
 
@@ -939,6 +948,11 @@ def enrichir_avec_fiches(evenements: list[dict]) -> None:
             ev["description"] = re.sub(
                 r"\s*Num[ée]ro de licence\s*:.*$", "",
                 ev["description"], flags=re.IGNORECASE).strip()
+            # Crédit photo des fiches Eurométropole ('@Marco Borggreve',
+            # bouton credits__btn) qui fuyait en fin de description.
+            ev["description"] = re.sub(
+                r"\s*@\s*[A-Za-zÀ-ÿ'’\- ]{2,40}\s*$", "",
+                ev["description"]).strip()
         # Image : dernier recours, une image de contenu au src parlant
         # (Label LN : images/images_spectacles/spectacle1438_detail.jpg).
         if not ev.get("image"):
@@ -4160,10 +4174,28 @@ def scraper_bnu(nom: str = "BNU") -> list[dict]:
         try:
             brut = http_get(
                 f"{api}?offset={page * 15}&limit=15&next=1&ids_agenda=0&ids_category=5")
-            shows = json.loads(brut).get("data") or []
-        except (requests.RequestException, ValueError):
-            break  # coquille HTML du site direct ou API injoignable : rien à lire
+        except requests.RequestException as erreur:
+            if page == 0:
+                print(f"[bnu] API injoignable ({erreur.__class__.__name__} : "
+                      f"{erreur}) : 0 événement, à vérifier via Tests source.")
+            break
+        try:
+            donnees = json.loads(brut)
+        except ValueError:
+            if page == 0:
+                # Réponse non JSON : probablement une page de protection
+                # (anti-robot, mur de cookies) renvoyée en HTTP 200.
+                apercu = re.sub(r"\s+", " ", brut[:200])
+                print(f"[bnu] réponse NON JSON : {apercu!r} "
+                      ": à vérifier via Tests source.")
+            break
+        shows = (donnees.get("data") if isinstance(donnees, dict) else None) \
+            or (donnees.get("shows") if isinstance(donnees, dict) else None) \
+            or (donnees if isinstance(donnees, list) else [])
         if not shows:
+            if page == 0:
+                print("[bnu] API joignable mais 0 show retourné "
+                      "(paramètres ids_category/next changés ?).")
             break
         for show in shows:
             for sess in (show.get("sessions") or [show]):
@@ -4730,7 +4762,30 @@ def scraper_kalt(nom: str = "Kalt") -> list[dict]:
             continue
         vus.add(cle)
         evenements.append(_evenement(
-            nom, cfg, titre, titre, date_ev, "", url_evenement=url_ev))
+            nom, cfg, titre, titre, date_ev, "", categorie="Neon",
+            prix="18 €",  # entrée toujours 18 € sauf mention contraire
+            url_evenement=url_ev))
+    # Fiches /event/JJ-MM : vraie liste d'artistes (h1 class 'heading-8',
+    # un par artiste) et descriptions (p class 'paragraph') : le titre du
+    # listing ('1st floor'/'2nd floor') n'est qu'un appercu.
+    fiches = _fiches_parallele([ev["url_evenement"] for ev in evenements
+                                if ev.get("url_evenement")])
+    for ev in evenements:
+        brut = fiches.get(ev.get("url_evenement") or "", "")
+        if not brut:
+            continue
+        fiche = BeautifulSoup(brut, "html.parser")
+        noms = [nettoyer_html(h.get_text(" ", strip=True))
+                for h in fiche.find_all("h1", class_=re.compile("heading-8"))]
+        noms = [n for n in noms if n]
+        if noms:
+            ev["titre"] = noms[0]
+            ev["artistes_brut"] = " + ".join(dict.fromkeys(noms))
+        paras = [p.get_text(" ", strip=True)
+                 for p in fiche.find_all("p", class_="paragraph")]
+        paras = [p for p in paras if len(p) > 40]
+        if paras and not ev.get("description"):
+            ev["description"] = " ".join(paras)[:1000]
     return evenements
 
 
