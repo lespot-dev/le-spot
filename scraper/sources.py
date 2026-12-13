@@ -4446,13 +4446,18 @@ def scraper_strasbourg(nom: str = "Eurométropole") -> list[dict]:
     server-rendered, 30 cartes par page, 17 pages (~505 événements).
     Pagination /page/N/ (le paramètre ?page=N est ignoré par le site).
     Beaucoup de doublons avec les autres sources : c'est voulu, le pipeline
-    les fusionne. Carte : ligne catégorie ('Concert'), 'Le 13 décembre',
-    'À 16h00' (optionnel), titre (h3), 'Lieu - Ville' (parfois doublé),
-    'Gratuit' (optionnel), '(+ 1 date(s))' pour les récurrences (on prend
-    la première date)."""
+    les fusionne. Le listing ne donne que le minimum ('Le 13 décembre',
+    'À 16h00' optionnel, titre h3, 'Lieu - Ville', 'Gratuit') : CHAQUE fiche
+    est relue pour le reste, dont les symboles moches venaient de la lecture
+    générique : sessions 'Dates et horaires' (li.item-row : 'vendredi 16
+    avril 2027' + 'de 20h00 à 22h00', UNE LIGNE PAR SÉANCE), tarifs (bloc
+    div.text-styles 'Tarifs' : 'De 6€ à 62€'), billetterie (a.btn-billeterie,
+    themisweb.fr), description (paragraphes des autres blocs div.text-styles,
+    sans le crédit photo), image (og:image), statut (Annulé/Reporté...)."""
     cfg = SOURCES[nom]
     base = "https://culture.strasbourg.eu/agenda/concerts/"
-    evenements, vus = [], set()
+    cartes = []
+    vus = set()
     for page in range(1, 18):
         url = base if page == 1 else f"{base}page/{page}/"
         soup = BeautifulSoup(http_get(url), "html.parser")
@@ -4492,6 +4497,13 @@ def scraper_strasbourg(nom: str = "Eurométropole") -> list[dict]:
                     ville = parts[-1] if len(parts) > 1 else ""
                     break
             prix = "Gratuit" if re.search(r"gratuit", texte_apres, re.I) else ""
+            # Catégorie : la carte liste ses étiquettes ('Concert',
+            # 'Musique', 'Jazz, blues'...) AVANT la date.
+            cat_txt = ""
+            for ligne in avant:
+                if len(ligne) <= 40 and detecter_categorie(ligne):
+                    cat_txt = ligne
+                    break
             a = h3.find("a", href=True)
             if a is None:
                 carte = h3.find_parent(["article", "li"]) or h3.parent
@@ -4501,11 +4513,86 @@ def scraper_strasbourg(nom: str = "Eurométropole") -> list[dict]:
             if cle in vus:
                 continue
             vus.add(cle)
+            cartes.append({"date": date_ev, "heure": heure, "titre": titre,
+                           "lieu": lieu, "ville": ville, "prix": prix,
+                           "cat": cat_txt, "url": url_ev})
+    # Fiches : tarifs, billetterie, sessions multiples, description.
+    fiches = _fiches_parallele([c["url"] for c in cartes if c["url"]])
+    evenements = []
+    for c in cartes:
+        sessions = [(c["date"], c["heure"], "")]
+        description, image, prix, url_bil, statut = "", "", c["prix"], "", ""
+        brut = fiches.get(c["url"], "")
+        if brut:
+            fiche = BeautifulSoup(brut, "html.parser")
+            # Sessions 'Dates et horaires' : 'vendredi 16 avril 2027' +
+            # 'de 20h00 à 22h00' (par séance : une ligne chacune).
+            lignes_sess = []
+            for li in fiche.select("li.item-row"):
+                lab = li.select_one("span.item-row__label")
+                val = li.select_one("span.item-row__value")
+                if lab is None or val is None:
+                    continue
+                ms = re.search(r"(\d{1,2})\s+([a-zéû]+)\s+20(\d\d)",
+                               lab.get_text(" ", strip=True), re.I)
+                if not ms:
+                    continue
+                mois_s = mois_depuis(ms.group(2))
+                if not mois_s:
+                    continue
+                try:
+                    d_s = date(int(ms.group(3)), mois_s, int(ms.group(1)))
+                except ValueError:
+                    continue
+                h_s, hf_s = "", ""
+                mv = re.search(r"(?:de\s*)?(\d{1,2})\s*h\s*(\d{2})?"
+                               r"(?:\s*à\s*(\d{1,2})\s*h\s*(\d{2})?)?",
+                               val.get_text(" ", strip=True), re.I)
+                if mv:
+                    h_s = f"{int(mv.group(1)):02d}:{mv.group(2) or '00'}"
+                    if mv.group(3):
+                        hf_s = f"{int(mv.group(3)):02d}:{mv.group(4) or '00'}"
+                lignes_sess.append((d_s, h_s, hf_s))
+            if lignes_sess:
+                sessions = lignes_sess
+            # Blocs div.text-styles : 'Tarifs' (prix), les autres donnent la
+            # description par paragraphes (crédit photo exclu, il est dans
+            # un button.credits__btn, pas dans le texte des <p>).
+            paras = []
+            for bloc in fiche.select("div.text-styles"):
+                h3_b = bloc.find("h3")
+                t_b = normaliser(h3_b.get_text()) if h3_b is not None else ""
+                if t_b == "tarifs":
+                    p_b = _prix_fiche(bloc.get_text(" ", strip=True))
+                    if p_b:
+                        prix = p_b
+                    continue
+                for p_b in bloc.find_all("p"):
+                    t_p = nettoyer_html(p_b.get_text(" ", strip=True))
+                    if len(t_p) > 20:
+                        paras.append(t_p)
+            if paras:
+                description = " ".join(paras)[:1000]
+            a_bil = fiche.select_one("a.btn-billeterie[href]")
+            if a_bil is not None:
+                url_bil = urljoin(c["url"], a_bil["href"])
+            meta = fiche.find("meta", attrs={"property": "og:image"})
+            if meta and meta.get("content"):
+                image = urljoin(c["url"], meta["content"])
+            statut = _statut_fiche(fiche.get_text(" ", strip=True))
+        for date_ev, heure_ev, heure_fin_ev in sessions:
+            cle = (date_ev.isoformat(), heure_ev, normaliser(c["titre"]))
+            if cle in vus and len(sessions) > 1:
+                continue  # séance déjà créée par une autre carte
+            vus.add(cle)
             evenements.append(_evenement(
-                nom, cfg, titre, titre, date_ev, heure,
-                lieu={"lieu": lieu, "ville": ville,
+                nom, cfg, c["titre"], c["titre"], date_ev, heure_ev,
+                categorie=detecter_categorie(c["cat"]),
+                heure_fin=heure_fin_ev, prix=prix,
+                description=description, image=image, statut=statut,
+                lieu={"lieu": c["lieu"], "ville": c["ville"],
                       "dept": cfg.get("dept", "")},
-                prix=prix, url_evenement=url_ev))
+                url_evenement=c["url"], url_billetterie=url_bil or c["url"]))
     return evenements
 
 
