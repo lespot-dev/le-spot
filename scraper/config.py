@@ -88,7 +88,7 @@ STYLES_ALIASES = {
 # n'apparaît dans leur titre (le début du titre est retiré avant la
 # séparation des artistes, ex. 'XPRESSION DUB #4 BRAIN DAMAGE...' ->
 # artistes = 'BRAIN DAMAGE X SIR JEAN + ...').
-FESTIVELS_TITRES = ("xpression dub", "x-mas party")
+FESTIVALS_TITRES = ("xpression dub", "x-mas party")
 
 # Sources de scraping : lieu/ville/département fixés par source (mêmes libellés
 # canoniques que Google Agenda), plus fiables que le parsing.
@@ -170,16 +170,25 @@ SOURCES = {
         "url": "https://www.zenith-strasbourg.fr/evenements/",
         "lieu": "Zénith de Strasbourg Europe", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
         "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival", "Spectacle musical"],
+        # Réseau Zénith : le statut ne se lit QUE sur le badge/bouton dédié.
+        # Le texte des fiches dit 'Complet' ou 'sold out' pour des places
+        # qui existent encore (Mosimann ici, Dorothé au Galaxie) : sans ce
+        # drapeau, enrichir collait un faux 'Complet' lu dans la description.
+        "statut_badge": True,
     },
     "Zénith Nancy": {
         "nom": "Zénith Nancy", "parseur": "zenith",
         "url": "https://www.zenith-de-nancy.com/evenements/",
         "lieu": "Zénith de Nancy", "ville": "Maxéville, France", "dept": "54 – Meurthe-et-Moselle",
         "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival", "Spectacle musical"],
+        # Réseau Zénith : statut lu uniquement sur le badge (voir ci-dessus).
+        "statut_badge": True,
         # Festival hébergé par la salle mais absent de son agenda (son site
         # n'y expose que des PASS, produits de billetterie) : line-up et
-        # tarifs lus sur le site du festival, UNE ligne unique rattachée à
-        # cette source. Généralisable : une entrée par festival.
+        # tarifs lus sur le site du festival, UNE LIGNE PAR JOURNÉE
+        # rattachée à cette source (les groupes de chaque jour doivent
+        # ressortir, pas être noyés dans une seule ligne). Généralisable :
+        # une entrée par festival.
         "festivals": [{"titre": "Heavy Week-End 2027",
                        "url": "https://www.heavyweekend.live/line-up",
                        "billetterie": "https://www.heavyweekend.live/",
@@ -192,12 +201,16 @@ SOURCES = {
         "url": "https://www.le-galaxie.com/evenements/?type%5B%5D=concert",
         "lieu": "Le Galaxie", "ville": "Amnéville, France", "dept": "57 – Moselle",
         "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival", "Spectacle musical"],
+        # Réseau Zénith : statut lu uniquement sur le badge (voir ci-dessus).
+        "statut_badge": True,
     },
     "Arènes de Metz": {
         "nom": "Arènes de Metz", "parseur": "zenith",
         "url": "https://www.arenes-de-metz.com/evenements/?type%5B%5D=concert&type%5B%5D=evenement",
         "lieu": "Les Arènes de Metz", "ville": "Metz, France", "dept": "57 – Moselle",
         "types": ["Concert", "Concert - Rap / Urbain", "Ciné-concert", "Événement", "Festival", "Spectacle musical"],
+        # Réseau Zénith : statut lu uniquement sur le badge (voir ci-dessus).
+        "statut_badge": True,
     },
     # Sites avec une API JSON dédiée (pas de HTML à décoder) :
     "Point d'Eau": {
