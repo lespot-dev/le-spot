@@ -289,25 +289,7 @@ def trouver_correspondance(ev: dict, lignes: list[dict]):
 def main():
     parseur = argparse.ArgumentParser()
     parseur.add_argument("--envoyer", action="store_true", help="écrire dans Notion (sinon, simple rapport)")
-    parseur.add_argument("--dump", nargs="?", const="Laiterie", metavar="SOURCE",
-                         help="afficher le texte brut d'une source (ex : --dump Grillen)")
-    parseur.add_argument("--dump-url", metavar="URL",
-                         help="afficher le texte d'une page précise (fiche événement), "
-                              "ex : --dump-url https://www.lamaisonbleue-stbg.com/evenements/...")
     args = parseur.parse_args()
-
-    if args.dump_url:
-        # Diagnostic d'une fiche (faux statut, billetterie, prix) sans
-        # relancer toute la collecte. Motif '<' : le GET direct est
-        # considéré insuffisant s'il ne contient pas de HTML -> on passe
-        # par le navigateur/relais comme pour une vraie fiche.
-        from bs4 import BeautifulSoup
-        from sources import _get_rendu
-        print(f"---- DEBUT DUMP {args.dump_url} ----")
-        print(BeautifulSoup(_get_rendu(args.dump_url, r"<"), "html.parser")
-              .get_text("\n", strip=True)[:8000])
-        print("---- FIN DUMP ----")
-        return
 
     evenements = collecter_toutes_sources()
     print(f"[collecte] {len(evenements)} événement(s) trouvé(s) dans les sources.")
@@ -355,22 +337,6 @@ def main():
     if len(evenements) < avant_fusion:
         print(f"[collecte] {avant_fusion - len(evenements)} doublon(s) "
               "inter-sources fusionné(s).")
-
-    if args.dump:
-        # NB : SOURCES est déjà importé en tête de fichier ; un import local
-        # ici rendrait la variable locale et planterait le filtre d'horizon.
-        from bs4 import BeautifulSoup
-        from sources import _get_rendu
-        cfg = next((c for c in SOURCES.values() if c["nom"].lower() == args.dump.lower()), None)
-        if cfg is None:
-            print(f"[dump] source inconnue : {args.dump} (choix : {', '.join(SOURCES)})")
-        else:
-            # Motif vide : le contenu direct n'est jamais suffisant -> on voit
-            # dans le log quelle voie (direct / navigateur / relais) fonctionne.
-            texte = BeautifulSoup(_get_rendu(cfg["url"]), "html.parser").get_text("\n")
-            print(f"---- DEBUT DUMP {cfg['nom']} ----")
-            print(texte[:8000])
-            print("---- FIN DUMP ----")
 
     if not args.envoyer:
         for ev in evenements:
