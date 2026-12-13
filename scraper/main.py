@@ -234,7 +234,19 @@ def trouver_correspondance(ev: dict, lignes: list[dict]):
     premier = premier_artiste(ev)
     for ligne in lignes:
         if cle_forte and cle_forte == ligne["url"]:
-            return ligne, "id"
+            # Garde anti-fausse fusion : des URL identiques existent entre
+            # événements DIFFÉRENTS (page générique du site, billetterie
+            # mutualisée : 'Aldebert -> Tayc', 'Les Enfoirés -> DISNEY EN
+            # CONCERT'...). Même URL + même date, ou titre/artistes proches,
+            # = même événement ; sinon on ne fusionne PAS (la fusion
+            # écraserait la ligne avec les infos, dont la billetterie, d'un
+            # AUTRE artiste).
+            if (ligne["date"] == ev["date"]
+                    or similarite(empreinte, ligne["empreinte"]) >= SEUIL_SIMILARITE
+                    or (premier and premier == ligne.get("premier"))
+                    or (ligne["titre"] and ev["titre"]
+                        and _titres_proches(ligne["titre"], ev["titre"]))):
+                return ligne, "id"
     for ligne in lignes:
         if ligne["date"] == ev["date"] and ligne["lieu_norm"] == normaliser(ev["lieu"]):
             # Même tête d'affiche (ex : 'Feldup' vs 'Feldup & The Showerheads')
