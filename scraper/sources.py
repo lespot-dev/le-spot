@@ -3949,10 +3949,12 @@ def scraper_jazzdor(nom: str = "Jazzdor") -> list[dict]:
     puis nom du spectacle, entre guillemets ou sur les lignes suivantes) et
     le lien 'tickets'. Une carte peut porter PLUSIEURS dates ('lun. 19
     avril / mar. 20 avril', souvent sans heure) : un événement par date.
-    Une carte se termine à la 1re ancre dont le segment contient 'La
+     Une carte se termine à la 1re ancre dont le segment contient 'La
     saison !' (les ancres précédentes n'étaient que des dates de plus de la
     même carte). Les entêtes de mois ('janvier'...) du listing servent de
-    bornes. Les liens 'tickets' sont rattachés aux cartes dans l'ordre."""
+    bornes. Les liens 'tickets' sont rattachés aux cartes dans l'ordre ;
+    le Lien événement est la fiche jazzdor.com du titre (description,
+    image, prix et horaire lus par l'enrichissement sur cette fiche)."""
     cfg = SOURCES[nom]
     soup = BeautifulSoup(_get_rendu(cfg["url"], r"tickets|La saison"),
                          "html.parser")
@@ -3985,6 +3987,27 @@ def scraper_jazzdor(nom: str = "Jazzdor") -> list[dict]:
     billetteries = [urljoin(cfg["url"], a["href"])
                     for a in soup.find_all("a", href=True)
                     if normaliser(a.get_text(" ", strip=True)) == "tickets"]
+    # Fiches événement jazzdor.com : les titres (h2/h3) du listing sont des
+    # liens vers des pages d'événement ('Papanosh "Yes I Are"' ->
+    # /fr/papanosh-yes-i-are, révélé par le dump HTML). Ces fiches portent
+    # la description, l'image, le prix et l'HORAIRE (absent des cartes
+    # multi-dates) ; l'enrichissement générique les lit dès que
+    # url_evenement pointe dessus (jazzdor.com n'est pas un domaine de
+    # billetterie).
+    fiches_titre = {}
+    for h in soup.find_all(["h2", "h3", "h4"]):
+        a_t = h.find("a", href=True) or h.find_parent("a", href=True)
+        if a_t is None:
+            continue
+        href = urljoin(cfg["url"], a_t["href"])
+        # Pages d'événement '/fr/<slug>' : pas les rubriques du menu
+        # ('/fr/agenda', '/fr/pratique'...), pas la billetterie.
+        if not re.search(r"/(?:fr|en|de)/[a-z0-9-]+/?$", href, re.I) \\
+                or "billetterie" in href:
+            continue
+        t_cle = normaliser(h.get_text(" ", strip=True))
+        if t_cle and t_cle not in fiches_titre:
+            fiches_titre[t_cle] = href
     evenements, vus = [], set()
     nb_tickets = 0  # liens 'tickets' consommés, dans l'ordre
     for deb_c, fin_c in cartes:
@@ -4058,6 +4081,12 @@ def scraper_jazzdor(nom: str = "Jazzdor") -> list[dict]:
         if a_tickets and nb_tickets < len(billetteries):
             url_bil = billetteries[nb_tickets]
             nb_tickets += 1
+        # Lien événement : la fiche jazzdor.com du titre (exact, puis par
+        # contenance). Sans fiche ni 'tickets', pas de lien du tout.
+        t_ev = normaliser(titre)
+        url_fiche = fiches_titre.get(t_ev) or next(
+            (u for k, u in fiches_titre.items()
+             if len(k) >= 5 and len(t_ev) >= 5 and (k in t_ev or t_ev in k)), "")
         for jour, mois in dates_ev:
             if not 1 <= jour <= 31:
                 continue
@@ -4072,90 +4101,126 @@ def scraper_jazzdor(nom: str = "Jazzdor") -> list[dict]:
             evenements.append(_evenement(
                 nom, cfg, tete, artistes_txt, date_ev, heure,
                 complement=complement, genres="Jazz", prix=prix,
-                lieu=ou, url_billetterie=url_bil))
+                lieu=ou, url_evenement=url_fiche, url_billetterie=url_bil))
     return evenements
 
 
 @_avec_relais_si_vide
+def _paris(ts: float) -> tuple[date, str]:
+    """(date, 'HH:MM') d'un timestamp unix, heure de Paris (Europe/Paris ;
+    repli : décalage +1/+2 selon la règle européenne de changement d'heure,
+    si la base tzdata manque sur le runner)."""
+    from datetime import datetime, timedelta, timezone
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("Europe/Paris")
+    except Exception:
+        tz = timezone(timedelta(hours=2 if _ete_europeenne(ts) else 1))
+    dt = datetime.fromtimestamp(int(ts), tz)
+    return dt.date(), f"{dt.hour:02d}:{dt.minute:02d}"
+
+
+def _ete_europeenne(ts: float) -> bool:
+    """Vrai si le timestamp est dans l'heure d'été européenne (dernier
+    dimanche de mars 01:00 UTC -> dernier dimanche d'octobre 01:00 UTC)."""
+    from datetime import datetime, timedelta, timezone
+    dt = datetime.fromtimestamp(int(ts), timezone.utc)
+
+    def dernier_dimanche(annee: int, mois: int) -> date:
+        d = (date(annee + 1, 1, 1) if mois == 12 else date(annee, mois + 1, 1)) \
+            - timedelta(days=1)
+        return d - timedelta(days=(d.weekday() + 1) % 7)  # dimanche = 6
+    if dt.month in (1, 2, 11, 12):
+        return False
+    if dt.month in (4, 5, 6, 7, 8, 9):
+        return True
+    borne = dernier_dimanche(dt.year, dt.month)
+    bascule = datetime(borne.year, borne.month, borne.day, 1, tzinfo=timezone.utc)
+    return dt >= bascule if dt.month == 3 else dt < bascule
+
+
 def scraper_bnu(nom: str = "BNU") -> list[dict]:
     """Billetterie de la BNU (Université de Strasbourg, plateforme Sonic) :
-    rendu 100 % côté navigateur (composants <sonic-*>), co-productions avec
-    Jazzdor comprises. Cartes <a href="/agenda/<id>-..."> avec div.title
-    ('Hermon Mehari & Tony Tixier « Soul Song »' : le spectacle entre
-    guillemets part en Commentaires), spans du <sonic-date> (day/month/year
-    + hour/minute), lieu ('Bibliothèque nationale et universitaire' -> BNU)
-    et précision (span.inline, 'Auditorium'). La durée ('Durée : 1h15') et
-    la description viennent de l'enrichissement générique sur la fiche :
-    billetterie.bnu.fr n'est PAS dans DOMAINES_BILLETTERIE, les fiches sont
-    donc bien relues."""
+    rendu 100 % côté navigateur (composants <sonic-*>), le HTML rendu ne
+    contient AUCUN événement. Le parseur interroge donc directement l'API
+    JSON de la plateforme (révélée par l'onglet Réseau, F12) :
+    /api/v2/shows?offset=N&limit=15&next=1&ids_agenda=0&ids_category=5
+    (ids_category=5 = 'Concert', l'id de l'URL d'agenda ?id_categ=5). Chaque
+    'show' porte start_date (timestamp unix), edito.title/body (titre,
+    description HTML), picture.url, location.title, room.title ('Auditorium'
+    -> précision), duration (minutes) et public_link
+    ('https://billetterie.bnu.fr/agenda/<slug>?session=<id>'). Un show
+    multisessions produit UNE ligne par séance. Co-productions Jazzdor
+    comprises."""
     cfg = SOURCES[nom]
-    # Motif : les liens /agenda/<id>- n'existent pas dans la coquille JS du
-    # GET direct -> déclenche le rendu navigateur/relais.
-    soup = BeautifulSoup(_get_rendu(cfg["url"], r"agenda/\d+-"), "html.parser")
+    base = re.sub(r"/agenda\??.*$", "", cfg["url"])
+    api = f"{base}/api/v2/shows"
     evenements, vus = [], set()
-    for a in soup.find_all("a", href=re.compile(r"/agenda/\d+-")):
-        href = urljoin(cfg["url"], a.get("href", ""))
-        cle = re.sub(r"[?#].*$", "", href)
-        if cle in vus:
-            continue
-        vus.add(cle)
-        # Les spans du <sonic-date> et le div.title peuvent être DANS la
-        # carte <a> ou juste à côté : on cherche depuis le conteneur parent
-        # si le lien ne les porte pas (ancêtre le plus proche = la carte).
-        racine = a if a.find("span", class_="day") is not None \
-            else (a.find_parent(["li", "article", "div"]) or a)
-        titre_el = racine.find(class_="title") or racine.find(["h2", "h3", "h4"])
-        titre_txt = titre_el.get_text(" ", strip=True) if titre_el else ""
-        if not titre_txt:
-            continue
-        # '« Soul Song »' : le nom du spectacle part en Commentaires.
-        titre_txt = titre_txt.replace("«", "\"").replace("»", "\"")
-        m_sp = re.search(r"\"([^\"]{2,})\"", titre_txt)
-        spectacle = ""
-        if m_sp:
-            spectacle = m_sp.group(1).strip()
-            titre_txt = (titre_txt[:m_sp.start()]
-                         + titre_txt[m_sp.end():]).strip(" \"-–—,.")
-        tete, complement = tete_affiche(titre_txt)
-        if spectacle:
-            complement = f"{spectacle} ({complement})" if complement else spectacle
-
-        def _span(classe):
-            el = racine.find("span", class_=classe)
-            return el.get_text(" ", strip=True) if el is not None else ""
-        jour_txt = _span("day")
-        mois = mois_depuis(_span("month"))
-        annee = _span("year")
-        heure_txt = _span("hour")
-        minute = _span("minute")
-        if not (jour_txt.isdigit() and mois):
-            continue
+    for page in range(20):  # 20 pages x 15 séances = 300 événements max
         try:
-            date_ev = date(int(annee) if annee.isdigit()
-                           else annee_par_defaut(int(jour_txt), mois),
-                           mois, int(jour_txt))
-        except ValueError:
-            continue
-        heure = heure_normale(f"{heure_txt}h{minute or '00'}") \
-            if heure_txt.isdigit() else ""
-        # Lieu + précision : la carte porte la salle complète.
-        texte_carte = racine.get_text(" ", strip=True)
-        ou = lieu_canonique(texte_carte, {"lieu": cfg["lieu"],
-                                          "ville": cfg["ville"],
-                                          "dept": cfg.get("dept", "")})
-        pr = racine.find("span", class_="inline")
-        salle = pr.get_text(" ", strip=True) if pr is not None else ""
-        if salle and normaliser(salle) == normaliser(ou["lieu"]):
-            salle = ""  # la 'précision' répète le lieu
-        m_prix = re.search(r"(\d+(?:[.,]\d{1,2})?)\s*€", texte_carte)
-        img = racine.find("img")
-        evenements.append(_evenement(
-            nom, cfg, tete, tete, date_ev, heure,
-            complement=complement, genres="Jazz", salle=salle,
-            lieu=ou,
-            image=_nettoyer_img(img, cfg["url"]) if img is not None else "",
-            url_evenement=href, url_billetterie=href,
-            prix=f"{m_prix.group(1).replace(',', '.')} €" if m_prix else ""))
+            brut = http_get(
+                f"{api}?offset={page * 15}&limit=15&next=1&ids_agenda=0&ids_category=5")
+            shows = json.loads(brut).get("data") or []
+        except (requests.RequestException, ValueError):
+            break  # coquille HTML du site direct ou API injoignable : rien à lire
+        if not shows:
+            break
+        for show in shows:
+            for sess in (show.get("sessions") or [show]):
+                ts = sess.get("start_date") or show.get("start_date")
+                if not ts:
+                    continue
+                date_ev, heure = _paris(ts)
+                edito = (sess.get("edito") or show.get("edito") or {})
+                titre_txt = edito.get("title") or sess.get("label") or ""
+                if not titre_txt:
+                    continue
+                # '« Soul Song »' : le nom du spectacle part en Commentaires.
+                titre_txt = titre_txt.replace("«", "\"").replace("»", "\"")
+                m_sp = re.search(r"\"([^\"]{2,})\"", titre_txt)
+                spectacle = ""
+                if m_sp:
+                    spectacle = m_sp.group(1).strip()
+                    titre_txt = (titre_txt[:m_sp.start()]
+                                 + titre_txt[m_sp.end():]).strip(" \"-–—,.")
+                tete, complement = tete_affiche(titre_txt)
+                if spectacle:
+                    complement = f"{spectacle} ({complement})" if complement else spectacle
+                cle = (date_ev.isoformat(), normaliser(titre_txt))
+                if cle in vus:
+                    continue
+                vus.add(cle)
+                description = nettoyer_html(edito.get("body") or "").strip()
+                image = ((show.get("picture") or {}).get("url")
+                         or (sess.get("picture") or {}).get("url") or "")
+                loc = show.get("location") or sess.get("location") or {}
+                ou = lieu_canonique(
+                    f"{loc.get('title', '')} {loc.get('city', '')}",
+                    {"lieu": cfg["lieu"], "ville": cfg["ville"],
+                     "dept": cfg.get("dept", "")})
+                room = show.get("room") or sess.get("room") or {}
+                salle = room.get("title") or ""
+                if salle and normaliser(salle) == normaliser(ou["lieu"]):
+                    salle = ""  # la 'précision' répète le lieu
+                show_id = sess.get("event_id") or sess.get("id") or show.get("id")
+                url_ev = (sess.get("public_link")
+                          or (sess.get("routes") or {}).get("store", {}).get("url")
+                          or (f"{base}/evenement/{show_id}" if show_id else ""))
+                # Durée : heure de FIN calculée (le site l'affiche 'Durée : 1h15').
+                duree = sess.get("duration") or show.get("duration") or 0
+                heure_fin = ""
+                if heure and duree:
+                    m_tot = int(heure[:2]) * 60 + int(heure[3:5]) + int(duree)
+                    heure_fin = f"{(m_tot // 60) % 24:02d}:{m_tot % 60:02d}"
+                # Statut : publication 'closed' = séance fermée à la vente.
+                dispo = (sess.get("infos_status") or show.get("infos_status") or {})
+                statut = "Complet" if dispo.get("publication") == "closed" else ""
+                evenements.append(_evenement(
+                    nom, cfg, tete, tete, date_ev, heure,
+                    heure_fin=heure_fin, complement=complement, genres="Jazz",
+                    salle=salle, lieu=ou, description=description[:1000],
+                    image=image, url_evenement=url_ev, url_billetterie=url_ev,
+                    statut=statut))
     return evenements
 
 
