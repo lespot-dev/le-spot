@@ -4165,15 +4165,32 @@ def scraper_bnu(nom: str = "BNU") -> list[dict]:
     -> précision), duration (minutes) et public_link
     ('https://billetterie.bnu.fr/agenda/<slug>?session=<id>'). Un show
     multisessions produit UNE ligne par séance. Co-productions Jazzdor
-    comprises."""
+    comprises. L'API exige les en-têtes du navigateur (HAR du 13/12/2026) :
+    sans eux elle répond 401 Unauthorized ; aucun cookie ni Authorization
+    n'est nécessaire, seulement Referer, Accept-Language, la clé statique
+    X-Cache-Control-Key et l'en-tête Sonic-Tickets-App-Home."""
     cfg = SOURCES[nom]
     base = re.sub(r"/agenda\??.*$", "", cfg["url"])
     api = f"{base}/api/v2/shows"
+    # En-têtes relevés dans le HAR des requêtes API réussies du navigateur.
+    # 'sonic-tickets-app-home' vaut littéralement '[object Object]' (bug JS
+    # du site reproduit tel quel).
+    en_tetes = {
+        **HEADERS,
+        "Referer": cfg["url"],
+        "Accept-Language": "fr",
+        "Sonic-Tickets-App-Home": "[object Object]",
+        "X-Cache-Control-Key": ("a2f64126abbab14e7d0c26122e46bda1bcaabd66"
+                                "fbb2972b7c092eece17ae150"),
+    }
     evenements, vus = [], set()
     for page in range(20):  # 20 pages x 15 séances = 300 événements max
         try:
-            brut = http_get(
-                f"{api}?offset={page * 15}&limit=15&next=1&ids_agenda=0&ids_category=5")
+            reponse = requests.get(
+                f"{api}?offset={page * 15}&limit=15&next=1&ids_agenda=0"
+                f"&ids_category=5", headers=en_tetes, timeout=30)
+            reponse.raise_for_status()
+            brut = reponse.text
         except requests.RequestException as erreur:
             if page == 0:
                 print(f"[bnu] API injoignable ({erreur.__class__.__name__} : "
