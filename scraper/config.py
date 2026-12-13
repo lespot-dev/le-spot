@@ -336,12 +336,82 @@ SOURCES = {
         # Nootoos'...), pas sur la carte.
         "lieu": "", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
     },
-    # À reprendre plus tard : "Shotgun" (shotgun.live : SPA derrière un mur de
-    # cookies RGPD, même rendu navigateur ne sort que la politique de
-    # cookies), "Péniche Mécanique" (pas d'infos exploitables), "Nancy Jazz
-    # Pulsations" et "Schiltigheim"
+    "Eurométropole": {
+        "nom": "Agenda concerts Eurométropole", "parseur": "strasbourg",
+        "url": "https://culture.strasbourg.eu/agenda/concerts/",
+        # Agenda culturel de la ville et de l'Eurométropole de Strasbourg
+        # (WordPress server-rendered, pagination /page/N/, 30 cartes/page,
+        # 17 pages) : beaucoup de doublons avec les autres sources,
+        # c'est voulu (le pipeline les fusionne).
+        # Le lieu est lu sur la carte ('Église Saint Aloyse - Strasbourg'),
+        "lieu": "", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
+    "Péniche Mécanique": {
+        "nom": "La Péniche Mécanique", "parseur": "peniche",
+        "url": "https://penichemecanique.com/evenements/",
+        # Réactivée : la page /evenements/ est désormais exploitable en
+        # direct (server-rendered). Seuls les types musicaux (DJ, Live)
+        # sont gardés.
+        "lieu": "La Péniche Mécanique", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
+    "Phare Citadelle": {
+        "nom": "Phare Citadelle", "parseur": "phare",
+        "url": "https://phare-citadelle.eu/?page_id=29",
+        # Tiers-lieu (WordPress + plugin type The Events Calendar) :
+        # aucun événement aujourd'hui, on enregistre la source pour
+        # attraper la remontée dès qu'il y en aura une.
+        "lieu": "Phare Citadelle", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
+    "Maillon": {
+        "nom": "Maillon – Théâtre de l'Europe", "parseur": "maillon",
+        "url": "https://maillon.eu/saison?cat=7",
+        # Le paramètre cat=7 est ignoré par le site : on filtre côté
+        # parseur sur les cartes à motif musical (concert, dj set,
+        # musique, électro, jazz...). Peu de concerts finissent au
+        # Spot, mais on garde l'œil.
+        "lieu": "Maillon – Théâtre de l'Europe", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
+    "Musée Würth": {
+        "nom": "Musée Würth France Erstein", "parseur": "wurth",
+        "url": "https://www.musee-wurth.fr/activites-evenements/evenements/",
+        # Site WordPress bloquant l'accès automatisé direct : on passe par
+        # le rendu navigateur/relais. Les concerts portent la précision
+        # 'Auditorium' : on ne garde que les cartes 'concert'/'Auditorium'.
+        "lieu": "Auditorium du Musée Würth", "ville": "Erstein, France", "dept": "67 – Bas-Rhin",
+    },
+    "Kalt": {
+        "nom": "Le Kalt", "parseur": "kalt",
+        "url": "https://www.k-alt.com/events",
+        # Club électro/techno strasbourgeois (Wix) : dates 'JJ.MM', pas
+        # d'heure (ouverture 23h-7h), titres = artistes par étage
+        # ('1st floor' + '2nd floor'). Cartes dupliquées (carrousel) :
+        # déduplication par (date, titre).
+        "lieu": "Le Kalt", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
+    "Les Savons d'Hélène": {
+        "nom": "Les Savons d'Hélène", "parseur": "savons",
+        "url": "https://www.lessavonsdhelene.fr/",
+        # Bar à concerts (Wix) : les concerts ne sont pas annoncés sur le
+        # site. Source minimale enregistrée, parseur retourne [] pour
+        # l'instant.
+        "lieu": "Les Savons d'Hélène", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
+    "Miro Festival": {
+        "nom": "Miro Festival", "parseur": "miro",
+        "url": "https://www.mirofestival.com/",
+        # Festival d'Ostwald (Wix), dernière édition prévue en juin 2027 :
+        # pas encore de programmation ('Plus d'infos arrivent
+        # prochainement'). Parseur stub : lira la section programmation
+        # dès qu'elle existera.
+        "lieu": "Miro Festival", "ville": "Ostwald, France", "dept": "67 – Bas-Rhin",
+    },
+    # À reprendre plus tard : "Shotgun" (shotgun.live : SPA derrière un mur
+    # de cookies RGPD, même le rendu navigateur ne sort que la politique de
+    # cookies ; une API interne existe, non documentée publiquement) et
+    # "Schiltigheim"
     # (https://www.ville-schiltigheim.fr/agenda/?categorie=culture : agenda
-    # 100 % JS, timeout même avec rendu, à coder via l'API de l'onglet Réseau).
+    # 100 % JS, timeout même avec rendu). Les deux se coderont via les API
+    # repérées dans l'onglet Réseau du navigateur (F12, comme pour la BNU).
 }
 
 # Alias de salles -> (lieu, ville, département) canoniques. Utilisé quand une
@@ -386,6 +456,21 @@ LIEUX_CANONIQUES = {
     "dolfus": ("Ed&n Sausheim", "Sausheim, France", "68 – Haut-Rhin"),
     "eden": ("Ed&n Sausheim", "Sausheim, France", "68 – Haut-Rhin"),
     "peniche mecanique": ("La Péniche Mécanique", "Strasbourg, France", "67 – Bas-Rhin"),
+    "peniche": ("La Péniche Mécanique", "Strasbourg, France", "67 – Bas-Rhin"),
+    # Nouvelles sources (Eurométropole, Phare Citadelle, Maillon, Musée
+    # Würth, Kalt, Savons d'Hélène, Miro Festival).
+    "kalt": ("Le Kalt", "Strasbourg, France", "67 – Bas-Rhin"),
+    "phare citadelle": ("Phare Citadelle", "Strasbourg, France", "67 – Bas-Rhin"),
+    "phare": ("Phare Citadelle", "Strasbourg, France", "67 – Bas-Rhin"),
+    "maillon": ("Maillon – Théâtre de l'Europe", "Strasbourg, France", "67 – Bas-Rhin"),
+    "theatre maillon": ("Maillon – Théâtre de l'Europe", "Strasbourg, France", "67 – Bas-Rhin"),
+    "musee wurth": ("Musée Würth France Erstein", "Erstein, France", "67 – Bas-Rhin"),
+    "auditorium du musee wurth": ("Auditorium du Musée Würth", "Erstein, France", "67 – Bas-Rhin"),
+    "auditorium": ("Auditorium du Musée Würth", "Erstein, France", "67 – Bas-Rhin"),
+    "savons d helene": ("Les Savons d'Hélène", "Strasbourg, France", "67 – Bas-Rhin"),
+    "lessavonsdhelene": ("Les Savons d'Hélène", "Strasbourg, France", "67 – Bas-Rhin"),
+    "miro festival": ("Miro Festival", "Ostwald, France", "67 – Bas-Rhin"),
+    "miro": ("Miro Festival", "Ostwald, France", "67 – Bas-Rhin"),
     "nancy jazz pulsations": ("Nancy Jazz Pulsations", "Nancy, France", "54 – Meurthe-et-Moselle"),
     # Variantes vues chez les producteurs (See You Soon, Label LN) : tout le
     # monde doit retomber sur le MÊME nom canonique, sinon doublons de lignes.
