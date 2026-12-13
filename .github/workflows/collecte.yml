@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       arguments:
-        description: 'Arguments en plus (ex : --dump "Halle Verrière" pour déboguer)'
+        description: 'Arguments en plus (optionnel, ex : --envoyer pour forcer l''envoi)'
         required: false
         default: ""
 
