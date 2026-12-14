@@ -325,7 +325,13 @@ SOURCES = {
         # (Université de Strasbourg, plateforme Sonic) : rendu 100 % côté
         # navigateur (aucun événement dans le HTML), le parseur lit donc
         # directement l'API JSON /api/v2/shows?ids_category=5 (le 5 est
-        # repris de l'URL ?id_categ=5).
+        # repris de l'URL ?id_categ=5). L'API exige les en-têtes navigateur
+        # (X-Cache-Control-Key, Sonic-Tickets-App-Home) : la clé statique
+        # 'cle_cache' est à re-extraire d'un nouveau HAR (F12 -> Réseau ->
+        # requête /api/v2/shows) si elle change (401 au run du 14/12/2026
+        # avec l'ancienne clé du 13/12).
+        "cle_cache": ("a2f64126abbab14e7d0c26122e46bda1bcaabd66"
+                      "fbb2972b7c092eece17ae150"),
         "lieu": "BNU", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
     },
     "Unistra": {
@@ -417,11 +423,20 @@ SOURCES = {
         # dès qu'elle existera.
         "lieu": "Miro Festival", "ville": "Ostwald, France", "dept": "67 – Bas-Rhin",
     },
-    # "Shotgun" (shotgun.live : SPA derrière un mur de cookies RGPD ; le HAR
-    # du 14/12 ne contient ni la page ni l'appel qui charge les événements,
-    # seulement des appels analytics et /api/data/... : il faut un nouveau
-    # HAR avec F12 ouvert AVANT de charger la page, puis faire défiler la
-    # liste des événements pour capturer l'appel GraphQL/XHR de la liste).
+    "Shotgun": {
+        "nom": "Shotgun", "parseur": "shotgun",
+        "url": "https://shotgun.live/fr/cities/strasbourg",
+        # Plateforme de billetterie (Next.js) : PAS d'API JSON exploitable,
+        # mais la liste des événements est déjà dans le HTML du GET direct
+        # (flux « RSC flight » embarqué, révélé par les HAR du 14/12/2026).
+        # Cartes : slug, titre, salle, date ISO UTC, prix, sous-genres.
+        # Pagination ?page=N (le parseur s'arrête à la première page sans
+        # événement nouveau). Salles variées (Le Rafiot, Studio Saglio...)
+        # : lieu lu carte par carte, ville par défaut Strasbourg. Pages à
+        # couvrir au maximum : max_pages (garde-fou anti-boucle infinie).
+        "max_pages": 8,
+        "lieu": "", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
+    },
     "Schiltigheim": {
         "nom": "Billetterie Schiltigheim", "parseur": "schiltigheim",
         "url": "https://billetterie.ville-schiltigheim.fr",
@@ -431,6 +446,12 @@ SOURCES = {
         # sessions[] avec start_date (timestamp unix), location, picture,
         # categories (sous-genres), infos_status ('Bientôt complet').
         # Le lien public se déduit du slug : /agenda/{slug}.
+        # Clé statique exigée par l'API (en-tête X-Cache-Control-Key,
+        # relevée dans le HAR du 14/12/2026) : à re-extraire d'un nouveau
+        # HAR (F12 -> Réseau -> requête /api/v2/shows) si le site est
+        # redéployé et que l'API répond 401.
+        "cle_cache": ("f52fcd8b95121c209b72f803c552d42a7e0da64a"
+                      "7282d20bf8e7dfc266b6f1f9"),
         "lieu": "", "ville": "Schiltigheim, France", "dept": "67 – Bas-Rhin",
     },
 }
