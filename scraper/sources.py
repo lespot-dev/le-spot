@@ -4684,6 +4684,7 @@ def scraper_schiltigheim(nom: str = "Schiltigheim") -> list[dict]:
     return evenements
 
 
+@_avec_relais_si_vide
 def scraper_shotgun(nom: str = "Shotgun") -> list[dict]:
     """Plateforme de billetterie shotgun.live (Le Rafiot, Studio Saglio,
     Aedaen Speakeasy, festivals et tournées alsaciens).
@@ -4712,8 +4713,21 @@ def scraper_shotgun(nom: str = "Shotgun") -> list[dict]:
         try:
             page_html = http_get(url)
         except Exception as e:  # noqa: BLE001 : source muette mais journalisée
-            print(f"[{nom}] page {page} inaccessible : {e}")
-            break
+            # 429 = limite de requêtes du site (vu au run du 15/12) : on
+            # attend et on retente une fois avant d'abandonner.
+            if "429" in str(e):
+                print(f"[{nom}] page {page} : limite de requêtes (429), "
+                      f"nouvel essai dans 30 s.")
+                time.sleep(30)
+                try:
+                    page_html = http_get(url)
+                except Exception as e2:  # noqa: BLE001
+                    print(f"[{nom}] page {page} toujours inaccessible : "
+                          f"{e2}")
+                    break
+            else:
+                print(f"[{nom}] page {page} inaccessible : {e}")
+                break
         # Le flux RSC est embarqué dans le HTML avec les guillemets échappés
         # (\" au lieu de ") : on déséchappe pour réutiliser un seul jeu de
         # motifs, identiques à ceux du flux .rsc brut.
@@ -4959,6 +4973,11 @@ def scraper_peniche(nom: str = "Péniche Mécanique") -> list[dict]:
         soup = BeautifulSoup(_get_rendu(cfg["url"], r"evenement|DJ|Live"),
                              "html.parser")
         h3s = [h for h in soup.find_all("h3") if h.get_text(strip=True)]
+    if not h3s:
+        # Diagnostic : le site annonce des concerts (vérifié le 15/12), si
+        # on n'en voit aucun c'est que la structure de la page a changé.
+        print(f"[{nom}] aucune carte h3 trouvée (direct + navigateur) : "
+              f"structure du site changée, à relire.")
     evenements, vus = [], set()
     for h3 in h3s:
         titre = nettoyer_html(h3.get_text(" ", strip=True))
@@ -5010,6 +5029,14 @@ def scraper_peniche(nom: str = "Péniche Mécanique") -> list[dict]:
             categorie=detecter_categorie(
                 "electro" if type_ev == "DJ" else "concert"),
             prix=prix, url_evenement=url_ev, url_billetterie=url_bil))
+    if not evenements and h3s:
+        # Des cartes existent mais aucune n'a donné d'événement : on affiche
+        # le texte autour de la première h3 pour voir ce qui a changé.
+        exemple = h3s[0].find_parent(["article", "li"]) or h3s[0].parent
+        extrait = exemple.get_text(" ", strip=True)[:200] \
+            if isinstance(exemple, Tag) else "(pas de parent)"
+        print(f"[{nom}] {len(h3s)} carte(s) h3 mais 0 événement extrait. "
+              f"Extrait : {extrait}")
     return evenements
 
 
