@@ -330,8 +330,7 @@ SOURCES = {
         # 'cle_cache' est à re-extraire d'un nouveau HAR (F12 -> Réseau ->
         # requête /api/v2/shows) si elle change (401 au run du 14/12/2026
         # avec l'ancienne clé du 13/12).
-        "cle_cache": ("a2f64126abbab14e7d0c26122e46bda1bcaabd66"
-                      "fbb2972b7c092eece17ae150"),
+        "cle_cache": ("a2f64126abbab14e7d0c26122e46bda1bcaabd66fbb2972b7c092eece17ae150"),
         "lieu": "BNU", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
     },
     "Unistra": {
