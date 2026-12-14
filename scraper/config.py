@@ -417,13 +417,22 @@ SOURCES = {
         # dès qu'elle existera.
         "lieu": "Miro Festival", "ville": "Ostwald, France", "dept": "67 – Bas-Rhin",
     },
-    # À reprendre plus tard : "Shotgun" (shotgun.live : SPA derrière un mur
-    # de cookies RGPD, même le rendu navigateur ne sort que la politique de
-    # cookies ; une API interne existe, non documentée publiquement) et
-    # "Schiltigheim"
-    # (https://www.ville-schiltigheim.fr/agenda/?categorie=culture : agenda
-    # 100 % JS, timeout même avec rendu). Les deux se coderont via les API
-    # repérées dans l'onglet Réseau du navigateur (F12, comme pour la BNU).
+    # "Shotgun" (shotgun.live : SPA derrière un mur de cookies RGPD ; le HAR
+    # du 14/12 ne contient ni la page ni l'appel qui charge les événements,
+    # seulement des appels analytics et /api/data/... : il faut un nouveau
+    # HAR avec F12 ouvert AVANT de charger la page, puis faire défiler la
+    # liste des événements pour capturer l'appel GraphQL/XHR de la liste).
+    "Schiltigheim": {
+        "nom": "Billetterie Schiltigheim", "parseur": "schiltigheim",
+        "url": "https://billetterie.ville-schiltigheim.fr",
+        # API JSON officielle de la billetterie municipale (révélée par le
+        # HAR du 14/12) : /api/v2/shows?ids_category=31 (= Musique),
+        # pagination offset/limit. Chaque show donne edito.title (artiste),
+        # sessions[] avec start_date (timestamp unix), location, picture,
+        # categories (sous-genres), infos_status ('Bientôt complet').
+        # Le lien public se déduit du slug : /agenda/{slug}.
+        "lieu": "", "ville": "Schiltigheim, France", "dept": "67 – Bas-Rhin",
+    },
 }
 
 # Alias de salles -> (lieu, ville, département) canoniques. Utilisé quand une
