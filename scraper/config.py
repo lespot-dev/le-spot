@@ -450,8 +450,7 @@ SOURCES = {
         # relevée dans le HAR du 14/12/2026) : à re-extraire d'un nouveau
         # HAR (F12 -> Réseau -> requête /api/v2/shows) si le site est
         # redéployé et que l'API répond 401.
-        "cle_cache": ("f52fcd8b95121c209b72f803c552d42a7e0da64a"
-                      "7282d20bf8e7dfc266b6f1f9"),
+        "cle_cache": ("f52fcd8b95121c209b72f803c552d42a7e0da64a7282d20bf8e7dfc266b6f1f9"),
         "lieu": "", "ville": "Schiltigheim, France", "dept": "67 – Bas-Rhin",
     },
 }
