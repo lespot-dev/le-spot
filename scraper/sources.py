@@ -4186,8 +4186,7 @@ def scraper_bnu(nom: str = "BNU") -> list[dict]:
         # (à re-extraire d'un nouveau HAR F12 après un redéploiement du
         # site, sinon l'API répond 401 Unauthorized).
         "X-Cache-Control-Key": (cfg.get("cle_cache")
-                                or "a2f64126abbab14e7d0c26122e46bda1bcaabd66"
-                                   "fbb2972b7c092eece17ae150"),
+                                or "a2f64126abbab14e7d0c26122e46bda1bcaabd66fbb2972b7c092eece17ae150"),
     }
     evenements, vus = [], set()
     for page in range(20):  # 20 pages x 15 séances = 300 événements max
