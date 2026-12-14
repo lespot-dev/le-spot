@@ -4182,8 +4182,12 @@ def scraper_bnu(nom: str = "BNU") -> list[dict]:
         "Referer": cfg["url"],
         "Accept-Language": "fr",
         "Sonic-Tickets-App-Home": "[object Object]",
-        "X-Cache-Control-Key": ("a2f64126abbab14e7d0c26122e46bda1bcaabd66"
-                                "fbb2972b7c092eece17ae150"),
+        # Clé statique par site : surchargée par 'cle_cache' de la config
+        # (à re-extraire d'un nouveau HAR F12 après un redéploiement du
+        # site, sinon l'API répond 401 Unauthorized).
+        "X-Cache-Control-Key": (cfg.get("cle_cache")
+                                or "a2f64126abbab14e7d0c26122e46bda1bcaabd66"
+                                   "fbb2972b7c092eece17ae150"),
     }
     evenements, vus = [], set()
     for page in range(20):  # 20 pages x 15 séances = 300 événements max
@@ -4611,13 +4615,27 @@ def scraper_schiltigheim(nom: str = "Schiltigheim") -> list[dict]:
     cfg = SOURCES[nom]
     base = cfg["url"].rstrip("/")
     paris = ZoneInfo("Europe/Paris")
+    # L'API Sonic exige les en-têtes du navigateur (HAR du 14/12/2026) :
+    # sans eux elle répond 401 Unauthorized. 'sonic-tickets-app-home' vaut
+    # littéralement '[object Object]' (bug JS du site reproduit tel quel),
+    # la clé X-Cache-Control-Key est statique par site (dans la config,
+    # à re-extraire d'un nouveau HAR F12 si le site est redéployé).
+    en_tetes = {
+        **HEADERS,
+        "Referer": f"{base}/agenda?id_categ=31",
+        "Accept-Language": "fr",
+        "Sonic-Tickets-App-Home": "[object Object]",
+        "X-Cache-Control-Key": cfg.get("cle_cache", ""),
+    }
     evenements, vus = [], set()
     offset = 0
     while offset < 300:  # garde-fou : 30 pages de 10
         url = (f"{base}/api/v2/shows?offset={offset}&limit=10"
                f"&next=1&ids_agenda=0&ids_category=31")
         try:
-            shows = json.loads(http_get(url)).get("data") or []
+            reponse = requests.get(url, headers=en_tetes, timeout=30)
+            reponse.raise_for_status()
+            shows = json.loads(reponse.text).get("data") or []
         except Exception as e:  # noqa: BLE001 : source muette mais journalisée
             print(f"[{nom}] API inaccessible à l'offset {offset} : {e}")
             break
@@ -4663,6 +4681,109 @@ def scraper_schiltigheim(nom: str = "Schiltigheim") -> list[dict]:
                                     cfg.get("ville", "")),
                           "dept": cfg.get("dept", "")},
                     url_evenement=url_ev, url_billetterie=url_ev))
+    return evenements
+
+
+def scraper_shotgun(nom: str = "Shotgun") -> list[dict]:
+    """Plateforme de billetterie shotgun.live (Le Rafiot, Studio Saglio,
+    Aedaen Speakeasy, festivals et tournées alsaciens).
+    PAS d'API JSON exploitable : le site est du Next.js et la liste des
+    événements est DÉJÀ dans le HTML du GET direct, sous forme de flux
+    « RSC flight » (JSON échappé, révélé par les HAR du 14/12). Chaque
+    carte d'événement commence par {"href":"/events/<slug>","prefetch" ;
+    à l'intérieur : titre ('line-clamp-2 ... font-bold","children":...'),
+    salle ('text-ellipsis whitespace-nowrap","children":...' ou la ville
+    'Strasbourg, France 🇫🇷' quand la carte n'a pas de salle), date ISO UTC
+    ('time",null,{"dateTime":...') = début (2e dateTime = fin des
+    festivals pluridays), prix ('"price":6.61') et sous-genres (pastilles
+    uppercase 'Techno', 'Hard Techno'...). Pagination ?page=N : on arrête
+    dès qu'une page n'apporte plus aucun événement nouveau. Un même slug
+    apparaît plusieurs fois dans le flux (HTML + chunks) : dédoublonné.
+    Le lien public / billetterie se déduit du slug :
+    https://shotgun.live/fr/events/{slug}."""
+    cfg = SOURCES[nom]
+    base = cfg["url"].rstrip("/")
+    paris = ZoneInfo("Europe/Paris")
+    evenements, vus = [], set()
+    vus_slugs = set()
+    max_pages = int(cfg.get("max_pages", 8))
+    for page in range(1, max_pages + 1):
+        url = base if page == 1 else f"{base}?page={page}"
+        try:
+            page_html = http_get(url)
+        except Exception as e:  # noqa: BLE001 : source muette mais journalisée
+            print(f"[{nom}] page {page} inaccessible : {e}")
+            break
+        # Le flux RSC est embarqué dans le HTML avec les guillemets échappés
+        # (\" au lieu de ") : on déséchappe pour réutiliser un seul jeu de
+        # motifs, identiques à ceux du flux .rsc brut.
+        cru = page_html.replace('\\"', '"')
+        # Gardes-fous : un GET direct vidé (mur de cookies, redirection)
+        # ne contient aucune carte -> on s'arrête proprement.
+        slugs = re.findall(r'\{"href":"/events/([a-z0-9-]+)","prefetch"', cru)
+        slugs = [s for s in slugs if s not in vus_slugs]
+        if not slugs:
+            break
+        nouveaux = 0
+        # Découpage : entre occurrences COMPLÈTES du motif de carte. Le
+        # motif nu '{"href":"/events/' traîne ailleurs dans le flux
+        # (liens internes) et couperait les cartes en deux.
+        matches = list(re.finditer(
+            r'\{"href":"/events/([a-z0-9-]+)","prefetch"', cru))
+        for i, m in enumerate(matches):
+            slug = m.group(1)
+            if slug in vus_slugs:
+                continue
+            vus_slugs.add(slug)
+            fin = matches[i + 1].start() if i + 1 < len(matches) \
+                else min(m.start() + 5000, len(cru))
+            morceau = cru[m.start():fin]
+            m_titre = re.search(
+                r'line-clamp-2 text-lg leading-tight font-bold",'
+                r'"children":"([^"]+)"', morceau)
+            m_date = re.search(r'time",null,\{"dateTime":"([^"]+)"', morceau)
+            if not (m_titre and m_date):
+                continue  # carte tronquée ou sans date
+            titre = nettoyer_html(m_titre.group(1))
+            try:
+                d_utc = datetime.fromisoformat(
+                    m_date.group(1).replace("Z", "+00:00"))
+                d_paris = d_utc.astimezone(paris)
+            except ValueError:
+                continue
+            d_ev, heure = d_paris.date(), d_paris.strftime("%H:%M")
+            cle = (d_ev.isoformat(), heure, normaliser(titre))
+            if cle in vus:
+                continue
+            vus.add(cle)
+            nouveaux += 1
+            # Salle : le premier 'whitespace-nowrap' APRÈS le titre ; sur la
+            # page ville il vaut parfois 'Strasbourg, France 🇫🇷' (pas de
+            # salle) -> lieu par défaut de la config.
+            m_salle = re.search(
+                r'text-ellipsis whitespace-nowrap","children":"([^"]+)"',
+                morceau)
+            salle = nettoyer_html(m_salle.group(1)) if m_salle else ""
+            if ", France" in salle:  # affichage ville, pas de salle
+                salle = ""
+            # Sous-genres : pastilles uppercase de la carte.
+            genres = " ".join(re.findall(
+                r'text-2xs h-6","children":"([^"]+)"', morceau))
+            # Prix : '"price":6.61' (EUR implicite) -> via _prix_fiche pour
+            # la mise en forme ('6,61 €', 'Gratuit' si 0).
+            m_prix = re.search(r'"price":([0-9.]+)', morceau)
+            prix = _prix_fiche(f"{m_prix.group(1)} €") if m_prix else ""
+            url_ev = f"https://shotgun.live/fr/events/{slug}"
+            evenements.append(_evenement(
+                nom, cfg, titre, titre, d_ev, heure,
+                categorie=detecter_categorie(f"{titre} {genres}"),
+                prix=prix,
+                statut="",
+                lieu={"lieu": salle, "ville": cfg.get("ville", ""),
+                      "dept": cfg.get("dept", "")},
+                url_evenement=url_ev, url_billetterie=url_ev))
+        if not nouveaux:
+            break  # page déjà connue : plus rien de nouveau au-delà
     return evenements
 
 
@@ -5184,7 +5305,7 @@ def collecter_toutes_sources() -> list[dict]:
         "phare": scraper_phare_citadelle, "maillon": scraper_maillon,
         "wurth": scraper_musee_wurth, "kalt": scraper_kalt,
         "savons": scraper_savons_helene, "miro": scraper_miro,
-        "schiltigheim": scraper_schiltigheim,
+        "schiltigheim": scraper_schiltigheim, "shotgun": scraper_shotgun,
     }
     evenements = []
     # 6 sources en parallèle (le scraping est de la pure I/O) : la collecte
