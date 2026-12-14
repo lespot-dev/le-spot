@@ -1,4 +1,5 @@
 """Parseurs des sites de salles. Chaque parseur renvoie une liste d'Événements."""
+import base64
 import html
 import json
 import os
@@ -4440,8 +4441,118 @@ def _texte_autour(el, limite: int = 10) -> tuple[list[str], list[str]]:
     return avant, apres
 
 
+def _strasbourg_api_headers(cfg: dict) -> dict:
+    """En-têtes de l'API strasbourg.eu : Authorization Basic encodé depuis le
+    compte utilisateur (api_utilisateur / api_mot_de_passe dans la config),
+    cf. documentation https://strasbourgeurometropole.github.io/slate/."""
+    brut = f"{cfg.get('api_utilisateur', '')}:{cfg.get('api_mot_de_passe', '')}"
+    return {**HEADERS, "Authorization": "Basic " + base64.b64encode(brut.encode()).decode()}
+
+
+def _agenda_strasbourg_api(url: str, cfg: dict):
+    """GET authentifié d'un endpoint JSON de l'API strasbourg.eu."""
+    reponse = requests.get(url, headers=_strasbourg_api_headers(cfg), timeout=60)
+    reponse.raise_for_status()
+    return reponse.json()
+
+
+def _heures_strasbourg(detail: str) -> tuple[str, str]:
+    """'De 20h00 à 22h00', 'De 16 à 18h', 'À 20h30', '20h' -> ('20:00',
+    '22:00') / ('16:00', '18:00') / ('20:30', '') / ('20:00', '')."""
+    detail = (detail or "").strip()
+    m = re.search(r"(\d{1,2})(?:\s*[h:]\s*(\d{2}))?\s*(?:à|a)\s*"
+                  r"(\d{1,2})\s*[h:]\s*(\d{2})?", detail, re.I)
+    if m:
+        return (f"{int(m.group(1)):02d}:{m.group(2) or '00'}",
+                f"{int(m.group(3)):02d}:{m.group(4) or '00'}")
+    m = re.search(r"(\d{1,2})\s*[h:]\s*(\d{2})?", detail)
+    if m:
+        return (f"{int(m.group(1)):02d}:{m.group(2) or '00'}", "")
+    return "", ""
+
+
 def scraper_strasbourg(nom: str = "Eurométropole") -> list[dict]:
-    """Agenda concerts de la ville et de l'Eurométropole de Strasbourg
+    """Agenda concerts de la ville et de l'Eurométropole de Strasbourg via
+    l'API OFFICIELLE strasbourg.eu (https://strasbourgeurometropole.github.io/
+    slate/) : get-events renvoie le JSON complet de l'agenda (titres,
+    descriptions, périodes avec horaires détaillés, lieux, prix, images),
+    authentification Basic par compte utilisateur strasbourg.eu gratuit
+    (api_utilisateur / api_mot_de_passe dans la config). Plus de 17 pages
+    HTML à parser ni de fiches à relire.
+    Filtre concerts/musique : l'API renvoie TOUS les événements de
+    l'Eurométropole (théâtre, expositions...) et ses types/thèmes sont des
+    identifiants numériques. On charge donc une seule fois get-types et
+    get-themes, on garde les libellés musicaux, et sinon la détection de
+    catégorie sur le titre/description décide.
+    Une période par séance : periods[] donne startDate (ISO) et timeDetail
+    ('De 20h00 à 22h00') -> heure de début ET de fin, UNE LIGNE PAR SÉANCE.
+    Le prix vient de freeEntry ('Gratuit') ou du champ price (passé à
+    _prix_fiche). Le crédit photo arrive dans imageCopyright, séparé de la
+    description : plus de symboles moches.
+    Repli : si l'API échoue (authentification, indisponibilité), l'ancien
+    parseur HTML (_scraper_strasbourg_html) prend le relais."""
+    cfg = SOURCES[nom]
+    base_api = "https://www.strasbourg.eu/api/jsonws/agenda.event"
+    try:
+        evenements_bruts = _agenda_strasbourg_api(f"{base_api}/get-events", cfg)
+        types_api = _agenda_strasbourg_api(f"{base_api}/get-types", cfg)
+        themes_api = _agenda_strasbourg_api(f"{base_api}/get-themes", cfg)
+    except Exception as e:  # noqa: BLE001 : n'importe quelle erreur -> repli
+        print(f"[{nom}] API strasbourg.eu indisponible ({e}) : repli HTML")
+        return _scraper_strasbourg_html(nom)
+    ids_musique = {str(c.get("id")) for c in list(types_api) + list(themes_api)
+                   if re.search(r"musique|concert|jazz|chanson|op[ée]ra|rock|"
+                                r"rap|[ée]lectro|pop|metal|festival",
+                                ((c.get("name") or {}).get("fr_FR") or ""), re.I)}
+    vus = set()
+    evenements = []
+    for ev in evenements_bruts:
+        titre = nettoyer_html((ev.get("title") or {}).get("fr_FR", ""))
+        if not titre:
+            continue
+        description = nettoyer_html(
+            (ev.get("description") or {}).get("fr_FR", ""))[:1000]
+        types_ev = {str(t) for t in ev.get("types") or []} | {
+            str(t) for t in ev.get("themes") or []}
+        categorie = detecter_categorie(f"{titre} {description}")
+        if not (types_ev & ids_musique or categorie):
+            continue  # théâtre, exposition, marché... : pas un concert
+        lieu_p = ev.get("place") or {}
+        ville = nettoyer_html(lieu_p.get("city", "") or "")
+        lieu = {"lieu": nettoyer_html((lieu_p.get("name") or {}).get("fr_FR", "")),
+                "ville": (f"{ville}, France" if ville else cfg.get("ville", "")),
+                "dept": cfg.get("dept", "")}
+        prix = ("Gratuit" if ev.get("freeEntry") in (1, "1", True)
+                else _prix_fiche(nettoyer_html(
+                    (ev.get("price") or {}).get("fr_FR", ""))))
+        url_ev = ev.get("eventURL") or ""
+        image = ev.get("imageURL") or ""
+        statut = _statut_fiche(f"{titre} {description}")
+        sessions = []
+        for p_ in ev.get("periods") or []:
+            try:
+                d_s = date.fromisoformat((p_.get("startDate") or "")[:10])
+            except ValueError:
+                continue
+            h_s, hf_s = _heures_strasbourg(
+                (p_.get("timeDetail") or {}).get("fr_FR", ""))
+            sessions.append((d_s, h_s, hf_s))
+        for d_s, h_s, hf_s in sessions:
+            cle = (d_s.isoformat(), h_s, normaliser(titre))
+            if cle in vus:
+                continue
+            vus.add(cle)
+            evenements.append(_evenement(
+                nom, cfg, titre, titre, d_s, h_s, categorie=categorie,
+                heure_fin=hf_s, prix=prix, description=description,
+                image=image, statut=statut, lieu=lieu,
+                url_evenement=url_ev, url_billetterie=url_ev))
+    return evenements
+
+
+def _scraper_strasbourg_html(nom: str = "Eurométropole") -> list[dict]:
+    """REPLI HTML (si l'API strasbourg.eu n'est pas autorisée ou en panne).
+    Agenda concerts de la ville et de l'Eurométropole de Strasbourg
     (https://culture.strasbourg.eu/agenda/concerts/) : WordPress
     server-rendered, 30 cartes par page, 17 pages (~505 événements).
     Pagination /page/N/ (le paramètre ?page=N est ignoré par le site).
