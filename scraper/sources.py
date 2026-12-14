@@ -9,11 +9,12 @@ import threading
 import time
 import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import requests
 from bs4 import BeautifulSoup, Comment, Doctype, NavigableString, Tag
 from urllib.parse import quote, urljoin
+from zoneinfo import ZoneInfo
 
 from config import FESTIVALS_TITRES, LIEUX_CANONIQUES, SOURCES
 from normalize import detecter_categorie, groupe_valide, normaliser, sans_accents, tete_affiche
@@ -4450,10 +4451,19 @@ def _strasbourg_api_headers(cfg: dict) -> dict:
 
 
 def _agenda_strasbourg_api(url: str, cfg: dict):
-    """GET authentifié d'un endpoint JSON de l'API strasbourg.eu."""
+    """GET authentifié d'un endpoint JSON de l'API strasbourg.eu.
+    L'API répond parfois 200 avec {'error': 'not authorized'} au lieu d'une
+    liste : on lève l'erreur avec le corps de la réponse pour qu'il apparaisse
+    dans les logs du run (sinon le repli HTML masque la vraie cause)."""
     reponse = requests.get(url, headers=_strasbourg_api_headers(cfg), timeout=60)
-    reponse.raise_for_status()
-    return reponse.json()
+    if reponse.status_code != 200:
+        raise requests.RequestException(
+            f"HTTP {reponse.status_code} sur {url} : {reponse.text[:200]}")
+    donnees = reponse.json()
+    if not isinstance(donnees, list):
+        raise requests.RequestException(
+            f"réponse inattendue de {url} : {str(donnees)[:200]}")
+    return donnees
 
 
 def _heures_strasbourg(detail: str) -> tuple[str, str]:
@@ -4469,6 +4479,28 @@ def _heures_strasbourg(detail: str) -> tuple[str, str]:
     if m:
         return (f"{int(m.group(1)):02d}:{m.group(2) or '00'}", "")
     return "", ""
+
+
+def _fiche_strasbourg_billetterie_tarifs(brut: str, url_fiche: str) -> tuple[str, str]:
+    """(billetterie, tarifs) lus sur la fiche HTML d'un événement
+    strasbourg.eu : lien a.btn-billeterie (themisweb...) et bloc
+    div.text-styles 'Tarifs' ('De 6€ à 62€'). L'API officielle ne fournit
+    ni l'un ni l'autre : on relit donc la fiche (mode hybride)."""
+    url_bil, prix = "", ""
+    if not brut:
+        return url_bil, prix
+    fiche = BeautifulSoup(brut, "html.parser")
+    a_bil = fiche.select_one("a.btn-billeterie[href]")
+    if a_bil is not None:
+        url_bil = urljoin(url_fiche, a_bil["href"])
+    for bloc in fiche.select("div.text-styles"):
+        h3_b = bloc.find("h3")
+        if h3_b is not None and normaliser(h3_b.get_text()) == "tarifs":
+            p_b = _prix_fiche(bloc.get_text(" ", strip=True))
+            if p_b:
+                prix = p_b
+            break
+    return url_bil, prix
 
 
 def scraper_strasbourg(nom: str = "Eurométropole") -> list[dict]:
@@ -4504,8 +4536,7 @@ def scraper_strasbourg(nom: str = "Eurométropole") -> list[dict]:
                    if re.search(r"musique|concert|jazz|chanson|op[ée]ra|rock|"
                                 r"rap|[ée]lectro|pop|metal|festival",
                                 ((c.get("name") or {}).get("fr_FR") or ""), re.I)}
-    vus = set()
-    evenements = []
+    cartes = []
     for ev in evenements_bruts:
         titre = nettoyer_html((ev.get("title") or {}).get("fr_FR", ""))
         if not titre:
@@ -4537,16 +4568,101 @@ def scraper_strasbourg(nom: str = "Eurométropole") -> list[dict]:
             h_s, hf_s = _heures_strasbourg(
                 (p_.get("timeDetail") or {}).get("fr_FR", ""))
             sessions.append((d_s, h_s, hf_s))
-        for d_s, h_s, hf_s in sessions:
-            cle = (d_s.isoformat(), h_s, normaliser(titre))
+        cartes.append({"titre": titre, "sessions": sessions, "prix": prix,
+                       "categorie": categorie, "description": description,
+                       "image": image, "statut": statut, "lieu": lieu,
+                       "url": url_ev})
+    # Mode hybride : l'API ne donne ni billetterie ni bloc tarifs, la fiche
+    # HTML est relue pour ces deux champs seulement (a.btn-billeterie et
+    # div.text-styles 'Tarifs').
+    fiches = _fiches_parallele([c["url"] for c in cartes if c["url"]])
+    vus = set()
+    evenements = []
+    for c in cartes:
+        url_bil, prix_fiche = _fiche_strasbourg_billetterie_tarifs(
+            fiches.get(c["url"], ""), c["url"])
+        prix = prix_fiche or c["prix"]
+        for d_s, h_s, hf_s in c["sessions"]:
+            cle = (d_s.isoformat(), h_s, normaliser(c["titre"]))
             if cle in vus:
                 continue
             vus.add(cle)
             evenements.append(_evenement(
-                nom, cfg, titre, titre, d_s, h_s, categorie=categorie,
-                heure_fin=hf_s, prix=prix, description=description,
-                image=image, statut=statut, lieu=lieu,
-                url_evenement=url_ev, url_billetterie=url_ev))
+                nom, cfg, c["titre"], c["titre"], d_s, h_s,
+                categorie=c["categorie"], heure_fin=hf_s, prix=prix,
+                description=c["description"], image=c["image"],
+                statut=c["statut"], lieu=c["lieu"], url_evenement=c["url"],
+                url_billetterie=url_bil or c["url"]))
+    return evenements
+
+
+def scraper_schiltigheim(nom: str = "Schiltigheim") -> list[dict]:
+    """Billetterie municipale de Schiltigheim (Cheval Blanc...), via son API
+    JSON officielle (révélée par le HAR du 14/12) :
+    /api/v2/shows?offset=N&limit=10&next=1&ids_agenda=0&ids_category=31
+    (31 = Musique), pagination par offset jusqu'à une page vide.
+    Chaque show : edito.title = artiste, edito.sub_title (Solo...),
+    sessions[] avec start_date (timestamp unix, Europe/Paris),
+    location.title/city, picture.url, categories (sous-genres 'Chanson
+    française'...), infos_status.additionnals ('Bientôt complet !').
+    Lien public : https://billetterie.ville-schiltigheim.fr/agenda/{slug}
+    (aussi la billetterie). Pas de prix dans le listing (session.prices vide) :
+    laissé vide. Une ligne par séance."""
+    cfg = SOURCES[nom]
+    base = cfg["url"].rstrip("/")
+    paris = ZoneInfo("Europe/Paris")
+    evenements, vus = [], set()
+    offset = 0
+    while offset < 300:  # garde-fou : 30 pages de 10
+        url = (f"{base}/api/v2/shows?offset={offset}&limit=10"
+               f"&next=1&ids_agenda=0&ids_category=31")
+        try:
+            shows = json.loads(http_get(url)).get("data") or []
+        except Exception as e:  # noqa: BLE001 : source muette mais journalisée
+            print(f"[{nom}] API inaccessible à l'offset {offset} : {e}")
+            break
+        if not shows:
+            break
+        offset += len(shows)
+        for show in shows:
+            titre = nettoyer_html((show.get("edito") or {}).get("title", ""))
+            if not titre:
+                continue
+            sous_titre = nettoyer_html(
+                (show.get("edito") or {}).get("sub_title") or "")
+            loc = show.get("location") or {}
+            slug = show.get("slug") or ""
+            url_ev = f"{base}/agenda/{slug}" if slug else base
+            image = (show.get("picture") or {}).get("url", "") or ""
+            cats = " ".join(c.get("category_name", "")
+                            for c in show.get("categories") or [])
+            statut = ""
+            for a_ in ((show.get("infos_status") or {}).get("additionnals")
+                       or []):
+                if a_.get("key") == "almost_full":
+                    statut = "Bientôt complet"
+            for sess in show.get("sessions") or []:
+                ts = sess.get("start_date") or 0
+                if not ts:
+                    continue
+                d_paris = datetime.fromtimestamp(ts, paris)
+                d_ev = d_paris.date()
+                heure = d_paris.strftime("%H:%M")
+                cle = (d_ev.isoformat(), heure, normaliser(titre))
+                if cle in vus:
+                    continue  # séance déjà créée par une autre carte
+                vus.add(cle)
+                evenements.append(_evenement(
+                    nom, cfg, titre, titre, d_ev, heure,
+                    categorie=detecter_categorie(f"{titre} {cats}"),
+                    prix="", image=image, statut=statut,
+                    description=sous_titre,
+                    lieu={"lieu": nettoyer_html(loc.get("title", "")),
+                          "ville": (f"{nettoyer_html(loc.get('city', ''))}, "
+                                    f"France" if loc.get("city") else
+                                    cfg.get("ville", "")),
+                          "dept": cfg.get("dept", "")},
+                    url_evenement=url_ev, url_billetterie=url_ev))
     return evenements
 
 
@@ -5068,6 +5184,7 @@ def collecter_toutes_sources() -> list[dict]:
         "phare": scraper_phare_citadelle, "maillon": scraper_maillon,
         "wurth": scraper_musee_wurth, "kalt": scraper_kalt,
         "savons": scraper_savons_helene, "miro": scraper_miro,
+        "schiltigheim": scraper_schiltigheim,
     }
     evenements = []
     # 6 sources en parallèle (le scraping est de la pure I/O) : la collecte
