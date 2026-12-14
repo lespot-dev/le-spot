@@ -4625,7 +4625,7 @@ def scraper_schiltigheim(nom: str = "Schiltigheim") -> list[dict]:
         "Referer": f"{base}/agenda?id_categ=31",
         "Accept-Language": "fr",
         "Sonic-Tickets-App-Home": "[object Object]",
-        "X-Cache-Control-Key": cfg.get("cle_cache", ""),
+        "X-Cache-Control-Key": cfg.get("cle_cache", "f52fcd8b95121c209b72f803c552d42a7e0da64a7282d20bf8e7dfc266b6f1f9"),
     }
     evenements, vus = [], set()
     offset = 0
