@@ -4186,7 +4186,8 @@ def scraper_bnu(nom: str = "BNU") -> list[dict]:
         # (à re-extraire d'un nouveau HAR F12 après un redéploiement du
         # site, sinon l'API répond 401 Unauthorized).
         "X-Cache-Control-Key": (cfg.get("cle_cache")
-                                or "a2f64126abbab14e7d0c26122e46bda1bcaabd66fbb2972b7c092eece17ae150"),
+                                or "a2f64126abbab14e7d0c26122e46bda1bcaabd66"
+                                   "fbb2972b7c092eece17ae150"),
     }
     evenements, vus = [], set()
     for page in range(20):  # 20 pages x 15 séances = 300 événements max
@@ -4624,7 +4625,7 @@ def scraper_schiltigheim(nom: str = "Schiltigheim") -> list[dict]:
         "Referer": f"{base}/agenda?id_categ=31",
         "Accept-Language": "fr",
         "Sonic-Tickets-App-Home": "[object Object]",
-        "X-Cache-Control-Key": cfg.get("cle_cache", "f52fcd8b95121c209b72f803c552d42a7e0da64a7282d20bf8e7dfc266b6f1f9"),
+        "X-Cache-Control-Key": cfg.get("cle_cache", ""),
     }
     evenements, vus = [], set()
     offset = 0
@@ -4985,9 +4986,12 @@ def scraper_peniche(nom: str = "Péniche Mécanique") -> list[dict]:
         avant, apres = _texte_autour(h3)
         carte = h3.find_parent(["article", "li"]) or h3.parent
         texte_carte = " ".join(avant + apres)
-        # 'dim. 13 déc. 202611:00' : l'année (20XX) est collée à l'heure HH:MM.
+        # Date 'jeu. 17 déc. 2026' et heure '20:00' : l'heure peut être
+        # COLLÉE à l'année (ancien format '202611:00') ou séparée par un
+        # espace / saut de ligne (nouveau format du 15/12) : \s* couvre les
+        # deux. Sans ça, 0 événement extrait (run du 15/12).
         m = re.search(r"(lun|mar|mer|jeu|ven|sam|dim)\.?\s+(\d{1,2})\s+"
-                      r"([a-zéûôà]+)\.?\s+20(\d\d)(\d{2}):(\d{2})",
+                      r"([a-zéûôà]+)\.?\s+20(\d\d)\s*(\d{2}):(\d{2})",
                       sans_accents(texte_carte), re.I)
         if not m:
             continue
@@ -5015,7 +5019,8 @@ def scraper_peniche(nom: str = "Péniche Mécanique") -> list[dict]:
         if isinstance(carte, Tag):
             for a in carte.find_all("a", href=True):
                 t = a.get_text(" ", strip=True).lower()
-                if t.startswith("billets"):
+                if t.startswith("billets") or t.startswith("réserver") \
+                        or t.startswith("reserver"):
                     url_bil = urljoin(cfg["url"], a.get("href"))
                 elif t.startswith("détails") or t.startswith("details"):
                     url_ev = urljoin(cfg["url"], a.get("href"))
