@@ -338,12 +338,24 @@ SOURCES = {
     },
     "Eurométropole": {
         "nom": "Agenda concerts Eurométropole", "parseur": "strasbourg",
+        # API OFFICIELLE strasbourg.eu (documentation :
+        # https://strasbourgeurometropole.github.io/slate/) : get-events
+        # renvoie le JSON complet de l'agenda (titres, descriptions,
+        # périodes/horaires, lieux, prix, images), plus de 17 pages HTML à
+        # parser. Authentification Basic : compte utilisateur gratuit
+        # strasbourg.eu (identifiants ci-dessous). Les identifiants sont
+        # encodés en base64 par le parseur ; le mot de passe est à changer
+        # s'il a été partagé ailleurs. Repli automatique sur l'ancien
+        # parseur HTML si l'API échoue (refus d'autorisation, panne).
+        "api_utilisateur": "lespot.musique@gmail.com",
+        "api_mot_de_passe": "F$9WJf$+&tn-Q6c",
+        # URL conservée pour le repli HTML et test_source.
         "url": "https://culture.strasbourg.eu/agenda/concerts/",
-        # Agenda culturel de la ville et de l'Eurométropole de Strasbourg
-        # (WordPress server-rendered, pagination /page/N/, 30 cartes/page,
-        # 17 pages) : beaucoup de doublons avec les autres sources,
+        # Agenda culturel de la ville et de l'Eurométropole de Strasbourg :
+        # beaucoup de doublons avec les autres sources,
         # c'est voulu (le pipeline les fusionne).
-        # Le lieu est lu sur la carte ('Église Saint Aloyse - Strasbourg'),
+        # Le lieu est lu dans le champ place de l'API ('Église Saint
+        # Aloyse', ville 'Strasbourg'),
         "lieu": "", "ville": "Strasbourg, France", "dept": "67 – Bas-Rhin",
     },
     "Péniche Mécanique": {
