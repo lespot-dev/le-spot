@@ -43,8 +43,16 @@ def main() -> int:
         i = sys.argv.index("--url")
         url_forcee = sys.argv[i + 1].strip() if i + 1 < len(sys.argv) else ""
     cfg = next((c for c in SOURCES.values()
-                if c["nom"].lower() == demande.lower()), None)
+                if c["nom"].casefold() == demande.casefold()), None)
     if cfg is None:
+        # Repli tolérant : accents, casse, Unicode décomposé (NFD) et
+        # ponctuation ignorés ('Peniche Mecanique', 'péniche mécanique'...).
+        # Un champ d'entrée GitHub peut arriver en NFD, où 'é' n'est plus
+        # le même caractère que dans la config, d'où des 'source inconnue'
+        # pour un nom pourtant correct.
+        demande_s = _slug(demande)
+        cfg = next((c for c in SOURCES.values()
+                    if _slug(c["nom"]) == demande_s), None)
         print(f"[test] source inconnue : '{demande}'")
         print(f"[test] choix : {', '.join(sorted(SOURCES))}")
         return 1
