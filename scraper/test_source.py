@@ -49,13 +49,22 @@ def main() -> int:
         # ponctuation ignorés ('Peniche Mecanique', 'péniche mécanique'...).
         # Un champ d'entrée GitHub peut arriver en NFD, où 'é' n'est plus
         # le même caractère que dans la config, d'où des 'source inconnue'
-        # pour un nom pourtant correct.
+        # pour un nom pourtant correct. On compare AUSSI la clé de la
+        # config : la clé ('Péniche Mécanique') et le champ 'nom'
+        # ('La Péniche Mécanique') diffèrent pour certaines sources, et la
+        # liste 'choix' ci-dessus affiche les CLÉS.
         demande_s = _slug(demande)
-        cfg = next((c for c in SOURCES.values()
-                    if _slug(c["nom"]) == demande_s), None)
-        print(f"[test] source inconnue : '{demande}'")
-        print(f"[test] choix : {', '.join(sorted(SOURCES))}")
-        return 1
+        cle_trouvee = next((k for k, c in SOURCES.items()
+                            if _slug(c["nom"]) == demande_s
+                            or _slug(k) == demande_s), None)
+        if cle_trouvee is None:
+            print(f"[test] source inconnue : '{demande}'")
+            print(f"[test] choix : {', '.join(sorted(SOURCES))}")
+            return 1
+        cfg = SOURCES[cle_trouvee]
+        cle = cle_trouvee
+    else:
+        cle = next(k for k, c in SOURCES.items() if c is cfg)
     nom = cfg["nom"]
     url_page = url_forcee or cfg["url"]
     print(f"[test] ==================== {nom} ====================")
@@ -94,7 +103,9 @@ def main() -> int:
         print(f"[test] pas de parseur '{cfg.get('parseur')}' pour {nom}.")
         return 1
     try:
-        evenements = parseur(nom) or []
+        # Les parseurs lisent SOURCES[nom] : il faut la CLÉ de la config,
+        # pas le champ 'nom' ('La Péniche Mécanique' n'est pas une clé).
+        evenements = parseur(cle) or []
     except Exception:
         print("[test] LE PARSEUR A PLANTÉ :")
         traceback.print_exc()
