@@ -4961,11 +4961,14 @@ def _scraper_strasbourg_html(nom: str = "Eurométropole") -> list[dict]:
 def scraper_peniche(nom: str = "Péniche Mécanique") -> list[dict]:
     """La Péniche Mécanique (https://penichemecanique.com/evenements/),
     réactivée : la page est désormais server-rendered et exploitable.
-    Carte : date+heure collée ('dim. 13 déc. 202611:00' : l'heure suit
-    l'année), type+prix collés ('DJGratuit', 'LiveCaisse du soir',
-    'Humour8€/12€'), titre (h3), liens 'Billets' (billetterie, domaine
-    couvert par DOMAINES_BILLETTERIE) et 'Détails' (fiche événement).
-    Seuls les types musicaux (DJ, Live, Concert, Club) sont gardés."""
+    Carte : 'BIENTÔT' + date 'jeu. 17 déc. 2026' + heure '20:00' (séparés
+    depuis le 15/12 ; l'ancien format collé '202611:00' reste accepté via
+    la recherche d'heure après la date), type+prix ('LiveCaisse du soir',
+    'DJ 6€ / 8€', 'Gratuit > Réservation obligatoire'), titre (h3), liens
+    'Billets' / 'Réserver' (billetterie) et 'Détails' (fiche événement).
+    On lit le texte complet de la carte (parent article/li du h3) : tout
+    est AVANT le titre. Seuls les types musicaux (DJ, Live, Concert, Club)
+    sont gardés."""
     cfg = SOURCES[nom]
     soup = BeautifulSoup(http_get(cfg["url"]), "html.parser")
     h3s = [h for h in soup.find_all("h3") if h.get_text(strip=True)]
@@ -4983,16 +4986,22 @@ def scraper_peniche(nom: str = "Péniche Mécanique") -> list[dict]:
         titre = nettoyer_html(h3.get_text(" ", strip=True))
         if not titre:
             continue
-        avant, apres = _texte_autour(h3)
+        # On ne dépend plus de _texte_autour (fenêtre de nœuds voisins, qui
+        # rate la date avec la structure du 15/12) : on lit le texte COMPLET
+        # de la carte. Date, heure, type et prix sont TOUJOURS placés AVANT
+        # le titre dans la carte, on borne donc la recherche au texte qui
+        # précède le titre (i_titre).
         carte = h3.find_parent(["article", "li"]) or h3.parent
-        texte_carte = " ".join(avant + apres)
-        # Date 'jeu. 17 déc. 2026' et heure '20:00' : l'heure peut être
-        # COLLÉE à l'année (ancien format '202611:00') ou séparée par un
-        # espace / saut de ligne (nouveau format du 15/12) : \s* couvre les
-        # deux. Sans ça, 0 événement extrait (run du 15/12).
+        if not isinstance(carte, Tag):
+            continue
+        texte_carte = re.sub(r"\s+", " ", carte.get_text(" ", strip=True))
+        i_titre = texte_carte.lower().find(titre.lower())
+        zone_avant = texte_carte[:i_titre] if i_titre > 0 else texte_carte
+        # Date 'jeu. 17 déc. 2026' (nouveau format, éléments séparés) :
+        # l'heure, séparée ou collée, est recherchée juste après la date.
         m = re.search(r"(lun|mar|mer|jeu|ven|sam|dim)\.?\s+(\d{1,2})\s+"
-                      r"([a-zéûôà]+)\.?\s+20(\d\d)\s*(\d{2}):(\d{2})",
-                      sans_accents(texte_carte), re.I)
+                      r"([a-zéûôà]+)\.?\s+20(\d\d)",
+                      sans_accents(zone_avant), re.I)
         if not m:
             continue
         mois = mois_depuis(m.group(3))
@@ -5002,19 +5011,20 @@ def scraper_peniche(nom: str = "Péniche Mécanique") -> list[dict]:
             date_ev = date(2000 + int(m.group(4)), mois, int(m.group(2)))
         except ValueError:
             continue
-        heure = f"{m.group(5)}:{m.group(6)}"
-        # Type + prix collés ('DJGratuit', 'LiveCaisse du soir',
-        # 'Humour8€/12€') : on lit ce qui suit le mot type.
+        mh = re.search(r"(\d{1,2}):(\d{2})", zone_avant[m.end():])
+        heure = f"{int(mh.group(1)):02d}:{mh.group(2)}" if mh else ""
+        # Type + prix ('LiveCaisse du soir', 'DJ 6€ / 8€',
+        # 'Humour8€/12€', 'Gratuit > Réservation obligatoire').
         mt = re.search(r"(DJ|Live|Humour|Concert|Club|Cin[ée]|Brunch|Atelier"
-                       r"|Expo|Th[ée][âa]tre|Rencontre)", texte_carte)
+                       r"|Expo|Th[ée][âa]tre|Rencontre)", zone_avant)
         type_ev = mt.group(1) if mt else ""
         if type_ev and type_ev not in ("DJ", "Live", "Concert", "Club"):
             continue  # Humour, Expo... : hors périmètre musical
         prix = ""
         if mt:
-            reste = texte_carte[mt.end():].split("Peniche")[0][:30].strip()
+            reste = zone_avant[mt.end():].strip()
             if re.search(r"€|gratuit|caisse|libre", reste, re.I):
-                prix = reste
+                prix = reste[:40]
         url_ev, url_bil = "", ""
         if isinstance(carte, Tag):
             for a in carte.find_all("a", href=True):
